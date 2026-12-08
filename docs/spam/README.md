@@ -1,0 +1,1724 @@
+# SPAM — Slop PAcker Manager
+
+SPAM is the Slopinux package manager: the `spam` command, `.slpkg` packages and their
+repositories. It replaces the earlier working name `sloppkg`. Stage 8 implements the
+whole specification below (D-064); it is the first Rust component (D-065).
+
+This file has two parts:
+
+1. **Implementation notes** — how Slopinux implements the specification, what is
+   fixed by decisions, and the Stage 8 work items. Written and kept up to date by agents.
+2. **Specification** — the owners' text, unchanged. Only Markdown headings, code blocks
+   and list markers were added when it was copied into the repository on 2026-12-05.
+
+Where the two disagree, the specification states the goal and the notes record a
+decision that the owners accepted. Change the specification only on the owners' word.
+
+## Implementation notes
+
+**State:** work items #1–#7 are implemented: Rust/crypto foundations, parsers,
+signed `.slpkg` packages, the local CLI with atomic generations, dependency
+resolution/graph queries/autoremove (D-089), and several installed versions with
+automatic aliases, `use`/`current`/`versions` and pinning (D-090). The current
+scope is the default user profile with signed local candidates; named/system
+profiles and repositories remain #8–#10. See STATUS.md for validation evidence;
+it predates the merge of `main` (2026-12-06), which brings `run-tests` to 22 QEMU
+suites, and CI verifies the merged tree.
+
+### Fixed by decisions
+
+- **Language and runtime (D-065):** Rust, `#![no_std]`, `panic = "abort"`, only the
+  toolchain's `core` and `alloc`, no crates. `spam` calls the C sloplibc (syscalls,
+  `malloc`, files, sockets) and C slopcrypto (hashes, signatures) through hand-written
+  `extern "C"` declarations. It is a static binary that passes the ELF audit like
+  every other one. A static binary needs nothing from the host's libraries, so `spam`
+  can also run on other Linux distributions (specification §1).
+- **Crypto (D-066):** SHA-256 (exists), SHA-512 and Ed25519 are added to C slopcrypto
+  and tested against FIPS 180-4 and RFC 8032 vectors. SPAM has no crypto of its own.
+- **Formats (D-064):** `package.toml` and every other file people write use a
+  documented TOML subset; generated metadata (`files.json`, `repository.json`,
+  `packages.json`) and `--json` output use JSON (RFC 8259). Both parsers are written
+  in Rust for SPAM, treat their input as hostile and are fuzzed.
+- **Compression (D-064):** gzip (RFC 1952) over DEFLATE (RFC 1951), implemented in
+  Rust for SPAM, both directions. The `.slpkg` format records its compression so later
+  formats can add others.
+- **Trust (D-064):** a package or repository is trusted because of Ed25519
+  signatures over SHA-256 checksums, never because of the transport. Repositories
+  work over a local directory first, then plain HTTP, and HTTPS comes last in
+  Stage 8. HTTPS adds privacy and availability protection, not authenticity.
+- **Networking:** downloads use the resolver and TCP connect already merged into
+  sloplibc (D-074). The HTTP client is part of SPAM, in Rust; it must enforce its own
+  read/write time limits.
+- **Privileges:** `spam` is never setuid. As an ordinary user it works only in that
+  user's scope; `--system` needs root and fails with a clear message otherwise, and
+  `spam` never escalates privileges itself (specification §15). Slopinux has no
+  `sudo`; the specification's `sudo spam …` examples mean "run as root".
+- **Build scripts** run without root, in a separate mount, user and network namespace
+  with only the declared inputs visible (specification §7, §18).
+
+### Stage 8 work items
+
+ROADMAP.md lists the same items with the stage's acceptance criteria. Each item is
+one or more PRs; the order is the planned order.
+
+| # | Item | Specification |
+|---|---|---|
+| 1 | Rust in the build: `rustc` without Cargo, the ELF audit's Rust rules, Clippy in `make analyze`, Rust in `repro-check`, FFI declarations for sloplibc, the panic handler and the allocator over sloplibc `malloc`; a Rust test program runs in QEMU | — |
+| 2 | slopcrypto: SHA-512 and Ed25519 | §12 |
+| 3 | SPAM foundations: TOML subset, JSON, semantic versions and constraints, each with fuzz tests | §5, §6, §7 |
+| 4 | `.slpkg` format version 1 (documented here): reader, writer, gzip, safe extraction | §6, §12, §13 |
+| 5 | Phase 1 — core: CLI, local install and remove, package database, installation reasons, `owns`, `files`, `verify`, `check` | §3, §13, §15 |
+| 6 | Phase 2 — dependencies: resolver, constraints, virtual packages, conflicts and cycles, `deps`, `rdeps`, `graph`, `autoremove` | §3, §9 |
+| 7 | Phase 3 — versions: versioned store, aliases, `use`, `current`, `versions`, `pin`, `unpin` | §5 |
+| 8 | Phase 4 — scopes and profiles: user and system scope, independent profiles and databases | §4.1, §4.2 |
+| 9 | Phase 5a — repositories on a local directory: repository format, signed metadata with root, targets, snapshot and timestamp roles, key rotation, expiry, rollback protection | §11, §12 |
+| 10 | Phase 5b — HTTP repositories: HTTP/1.1 client, mirrors, download resume, parallel downloads, progress | §11, §14 |
+| 11 | Phase 6 — build system: recipes, source download and checksums, patches, isolated builds, build cache, binary package generation, cross-compilation | §7, §8 |
+| 12 | Phase 7 — advanced: transactions, history and rollback, lockfiles, project environments, export and import, `doctor`, `outdated`, `clean`, groups and metapackages, completion | §4.3, §10, §14 |
+| 13 | HTTPS: an original TLS 1.3 client with certificate validation | §12 |
+| 14 | An original Slopinux compiler, so packages can be built from source on Slopinux itself | §8 |
+
+Database writes are atomic from item 5 on (write a new file, `fsync`, `rename`):
+item 12 adds history and rollback; it does not make an unsafe database safe later.
+
+Items 13 and 14 are the last of the stage. The compiler is original Slopinux code
+(D-064), so the dependency rule (AGENTS.md §3) stays as it is; its scope (language
+subset, assembler, linker) is agreed with the owners before item 14 starts.
+
+
+### Local CLI and atomic database (Stage 8 #5, D-097)
+
+Implemented on `codex/spam-core`, stacked on package-format PR #98 while that PR
+is unmerged. Full host validation, reproducibility and all 20 QEMU suites passed
+before `main` was merged in (22 suites since; CI verifies them). Current
+evidence belongs in STATUS.md. The core command is `build/bin/spam`, freestanding and audited.
+
+Examples (use a key obtained through a trusted channel):
+
+```sh
+spam install ./example.slpkg --key ./publisher.pub
+spam list --json
+spam info example
+spam files example
+spam owns bin/example
+spam verify example
+spam check
+spam mark-dependency example
+spam mark-explicit example
+spam protect example
+spam unprotect example
+spam remove example --dry-run
+spam remove example
+```
+
+Local install requires `--key FILE`: raw 32-byte Ed25519 public key or 64 lowercase
+hex digits, optionally followed by LF. The key must be a single-link regular file,
+owned by root or the caller, without group/other write permission. Its directory
+chain must also be protected against other users and is walked without following
+symlinks (root-owned sticky ancestors are allowed). Parent components in key paths
+are refused; `./key.pub` works. No key is implicitly trusted or downloaded, and
+no signing secret is generated/stored by the installer. Repository keyrings,
+revocation and rotation are future work item #9.
+
+The default state is `$HOME/.local/share/spam`; `--root /absolute/private/state`
+selects another independent state directory. Normal commands support `--user`,
+`--profile default`, `--json`, `--verbose`, and `--yes` (commands are noninteractive).
+`--dry-run` previews mutations without creating state or publishing a generation.
+Other profiles/system scope are not implemented yet; they are refused explicitly.
+State paths must be absolute UTF-8 without `.`/`..` components. State/managed
+folders must belong to the caller and have no group/other permission bits.
+Ancestors must belong to root or the caller and not allow group/other writes,
+except root-owned sticky directories. The owner is responsible for same-uid
+concurrent changes. `HOME` is required unless an explicit root is supplied.
+
+The initial layout is:
+
+```text
+STATE/
+├── .lock
+├── current -> generations/g-<32 hex digits>
+├── store/<archive SHA-256>/
+│   ├── package.slpkg
+│   └── root/                     extracted package contents
+└── generations/g-<32 hex digits>/
+    ├── database.json
+    └── tree/                     merged directories and file/symlink entries
+```
+
+Run installed programs through `STATE/current/tree/bin/PROGRAM` (or its packaged
+relative location). Install/remove print the active tree root. Stable ~/.local/bin
+integration and named/system profiles arrive with #8; core does not alter them.
+Regular active file links refer to the matching package-store path. Directories
+can be shared only when their permissions agree; other file conflicts are refused.
+Package symlinks keep their original relative targets, and the complete merged
+link graph is checked before activation. Since #7 (D-090) installing another
+version of a package adds it beside the installed ones; only the default version
+of each name is merged into `tree/`, and every version is reachable through
+`STATE/current/aliases/` (see "Versions and aliases" below).
+
+New database generations contain format 3 JSON (D-090) with their ID, package
+records sorted by name and Version order (`name`, `version`, `archive`, accepted
+public `key`, `reason`, `protected`, `with_optional`, `files`), complete manifests
+and one `selections` entry per installed name. File records have `path`, `kind`, decimal `mode`,
+`size`, lowercase `sha256` and `target`. Base reason is `explicit` or `dependency`;
+protection is independent and survives mark/replacement operations. Explicitly
+installing an already installed dependency promotes it to explicit. Protection
+prevents automatic removal; explicit `remove` is permitted when the remaining
+dependency graph stays valid. Formats 1 and 2 (development builds of #5/#6) are no
+longer read: they give the explicit error `unsupported database format` and are
+never rewritten (D-090 supersedes D-089 here). Dependency edges are reconstructed
+from retained signed archives, not copied from unauthenticated cached metadata.
+Build metadata is retained. Bounds: 8 MiB database, 256 installed versions and
+4,096 manifest entries across them, plus the archive bounds below.
+
+Under a nonblocking lock, prepare and sync store objects, the complete new database
+and the active tree. `current.next` is synced and atomically renamed over `current`;
+that pointer rename is the commit point. Sync its parent after renaming. Queries
+read a complete old or new database/tree; writers do not edit the active generation.
+A failure after the rename has an explicit `commit-uncertain` result: inspect
+`spam check` before retrying. Retry validates the actual pointer, removes a checked
+stale pending pointer under the lock and can adopt a fully prepared store object.
+Incomplete staging directories and historical data are retained and never activated.
+Rollback/history/cleanup UI is #12, not part of this core command set.
+
+`verify NAME` checks the original archive signature, database manifest, stored
+bytes/types/modes/links and that package's active paths. `check` additionally
+validates the complete active tree, including missing and unmanaged entries,
+and the complete runtime/selected-optional dependency graph.
+Every mutation first requires a clean state; modified/unmanaged user files cause
+refusal, never automatic deletion, overwriting or hiding. Remove deactivates files
+without deleting old store data/generations. By owner decision, user-profile regular
+files must be owner-readable and directories owner-readable/searchable, so later
+checks do not need to change permissions or gain privilege. Other archive modes
+remain valid at the format layer but are refused for initial user-profile install.
+
+`owns` accepts a relative package path or an absolute path beneath the selected
+active tree; it reports every owner of a shared directory. `files` returns active
+absolute paths. `list --explicit` and `list --dependencies` filter base reasons.
+JSON output uses deterministic JSON; mutation results include `ok`, `changed`,
+`dry_run`, `would_change`, `generation`, `path`, and the complete change `plan`.
+Human output prints that plan before staging/publication; JSON dry runs expose
+the same plan without mutation, and JSON mutation results include it. Errors go to stderr (JSON when
+requested, with `error.code` and `error.message`). Exit status is 0 for success,
+1 for operational/verification failures (including commit uncertainty), 2 for usage
+errors/unavailable commands or options. Input filenames/arguments must be UTF-8;
+archives, keys and state files are bounded and nonblocking, so a FIFO cannot hang.
+
+Testing: `make spam-core-run` exercises the real CLI in its private directory under
+`build/test/`; `make run-test-spam-core` boots a separate integration image and runs
+the CLI as uid/gid 1000. Test-only fixture/signing keys and the fault CLI are never
+trusted or selected by production. Host test helpers must be run through their
+runners; never use the default user root when testing installation on the host.
+
+Current continuation notes and PR/CI status are in [docs/spam/HANDOFF.md](HANDOFF.md).
+
+### Dependencies and graph commands (Stage 8 #6, D-089)
+
+The owner approved explicit local candidates before repositories exist:
+
+```sh
+spam install ./app.slpkg --with ./library.slpkg --with ./leaf.slpkg --key ./publisher.pub --dry-run
+spam install ./app.slpkg --with ./library.slpkg --with ./leaf.slpkg --key ./publisher.pub
+spam install ./app.slpkg --with ./extra.slpkg --with-optional --key ./publisher.pub
+spam deps app --json
+spam rdeps leaf --json
+spam graph app
+spam autoremove --dry-run
+spam autoremove
+```
+
+Every supplied archive, including unused candidates, is signature-checked with
+that invocation's explicitly trusted key. Already installed packages retain their
+accepted keys and supply candidates from their signed stored archives. No directory
+scan, network fetch, implicit repository or trust-key discovery occurs. Supplied
+archives total at most 128 MiB; existing per-archive limits still apply.
+
+Dependency strings are `name` (equivalent to `name@*`) or `name@CONSTRAINT` using
+VersionReq's existing semantics, including pre-release exclusions. Runtime arrays
+are recursive requirements. Optional arrays become requirements only for records
+selected with `--with-optional`; this option enables optional dependencies for the
+explicit archive and newly selected local candidates. Existing optional selection
+is preserved on replacement/reinstall. Build requirements are parsed/validated but
+never installed as runtime dependencies; their build-environment integration is #11.
+Optional arrays do not change automatically just because a matching package exists.
+
+Optional `[package] provides = ['capability@VERSION']` lists capabilities with
+concrete versions independent of the package version; bare/unversioned or duplicate
+capability names are refused. Optional `conflicts = ['name@CONSTRAINT']` uses the
+same dependency syntax and matches both package identities and capabilities.
+Conflicts apply between distinct installed packages, in either direction. A
+package may describe its own capability without conflicting with itself.
+
+The requested archive is fixed. Every installed version stays installed (#7,
+D-090): a requirement is satisfied by any installed matching version, and a
+missing one adds another version rather than replacing an installed one.
+Prefer installed candidates, then supplied candidates by descending existing
+Version order, package name and archive digest. No match, incompatible constraints, conflicts,
+cycles, package/file limits or exhausted search budgets refuse publication. All
+selected store objects are prepared before one generation switch. Replacements
+preserve explicit/dependency reason, protection and optional selection; only the
+explicit request promotes a dependency. New automatic packages get dependency reason.
+File ownership and merged-link checks remain mandatory before staging.
+
+The graph has one edge per runtime/selected-optional requirement, naming its actual
+provider. Real package names are preferred to virtual providers, then providers
+are sorted by name; bounded provider backtracking avoids cycles when an alternative
+exists. Runtime cycles, including self-dependencies, are refused. Graph reconstruction
+uses the selected root's complete active package set and never borrows packages or
+reasons from another state directory/profile. Bounds are 512 catalogue entries,
+4,096 aggregate dependency/build/optional/provides/conflict entries, 256 active
+packages, and 100,000 search/provider attempts per solve or reconstruction.
+
+`deps NAME` and `rdeps NAME` return the transitive dependency/reverse-dependency
+records, excluding NAME, as `name@version` (since #7) in database order. Human
+output lists one per line; JSON is an array. `graph NAME` prints Graphviz DOT
+edges for NAME's dependency closure; JSON contains `profile`, `root`, `nodes`, and
+`edges` (`from`, `to`, `requirement`), all nodes as `name@version`. A bare NAME is
+the default version; `NAME@SPEC` selects another installed version.
+
+Remove refuses to leave any remaining dependency unsatisfied. It may switch a
+virtual dependency to another already active provider. It does not recursively
+remove unrelated packages. `autoremove` computes reachability from every explicit
+or protected package in the selected profile, retaining their full dependency
+closures and removing only unreachable dependency records together. It deactivates
+files without deleting retained store objects or old generations; cleanup is #12.
+
+### Versions and aliases (Stage 8 #7, D-090)
+
+The owner's answers of 2026-12-06 are recorded in D-090. Examples:
+
+```sh
+spam install ./xyz-1.2.3.slpkg --key ./publisher.pub
+spam install ./xyz-2.0.0.slpkg --key ./publisher.pub   # added beside 1.2.3; now the default
+spam list xyz                                          # versions with default/pin markers
+spam versions xyz --json                               # versions plus the alias table
+spam current xyz                                       # xyz@2.0.0
+spam use xyz@1.2                                       # default := newest in 1.2.x
+spam pin xyz@1.2.3                                     # select and hold
+spam unpin xyz
+spam install xyz@1 --with ./xyz-1.1.0.slpkg --key ./publisher.pub
+spam remove xyz@2.0.0
+STATE/current/aliases/xyz@2/bin/xyz                    # run a non-default version
+```
+
+**Layout** (D-090 decision 2 as amended by the owner on 2026-12-06 after the
+PR #106 review). Each generation holds `database.json`, `tree/` and `aliases/`
+(mode 0700). Every installed version has an exact entry `aliases/NAME@VERSION/`,
+a directory tree (mode 0700) built like `tree/`: real directories with their
+package modes, every regular file a link to `STATE/store/<archive SHA-256>/root/PATH`,
+package symlinks with their relative targets. It holds that version's files plus
+the files of its dependency closure: every package reached through the
+dependency graph's edges from that version, each edge resolved to the version the
+graph uses (the newest installed match; real names before virtual providers).
+So `aliases/launch@1.0.0/bin/launch -> ../lib/engine` reaches the `lib/engine`
+of the `engine` version that launch 1.0.0 depends on, default or not. `NAME`,
+`NAME@MAJOR` and `NAME@MAJOR.MINOR` are symlinks to such an exact entry
+(relative link text). No package file is copied: aliases only reference the
+immutable store objects of D-097. Only the default version of each name is
+merged into `tree/`; other versions are reached through aliases. The closure is
+computed from the signed archives' metadata and each record's `with_optional`,
+as for `deps`; it is not stored, and the database format stays 3.
+
+Every alias tree gets the active tree's validation, from the same code
+(`database::merge`): two members providing one path (except a directory with
+equal modes), a file above another member's path, or an unsafe merged link graph
+(escape, loop, file used as a directory). In addition every link in an alias
+tree must resolve to an entry of that tree. Any operation whose new generation
+would contain a failing alias tree (`install`, `use`, `pin`, `remove`,
+`autoremove`, marks) is refused before anything is staged, with error code
+`conflict`, exit 1, a message naming `aliases/NAME@VERSION/PATH` and the packages
+involved, and no change on disk. This refuses, for example, an application whose
+two dependencies need different versions of a third package with the same paths,
+and a package whose symlink resolves to nothing inside its own closure; the owner
+confirmed both (D-090 amendment). Alias trees are built and synced
+inside the new generation (checkpoint `alias-tree-written` once per exact alias,
+then `aliases-written`) before the single `current` rename. `check` and the audit
+before every mutation first recompute the expected alias trees and their link
+graphs (a link that would not resolve fails `check` even when the files on disk
+match), then compare every alias tree exactly like `tree/`: every entry present,
+right type, link text, mode and owner, nothing extra, at every depth.
+`verify NAME@SPEC` checks that version's own alias tree completely, its own paths
+in every other alias tree containing it, and the partial aliases naming it.
+
+**Alias rules** (pure, `versions.rs`): `NAME` is the default version. `NAME@M`
+and `NAME@M.m` exist for SemVer versions and point at the newest installed member
+of that series, a pre-release only when the series has no release. Generic
+(non-SemVer) versions have only their exact entry. Build metadata does not make
+a pre-release; versions of equal precedence order by their text (D-067). An
+installed exact version whose text equals a series key wins over the series.
+`NAME@VERSION` must fit one 255-byte path component; a longer identity is
+refused explicitly.
+
+**Default policy** (pure, `versions::reselect`): the first installed version of
+a name is its default. A version the user explicitly installs becomes the default
+unless the name is pinned; installing versions as dependencies never moves an
+existing default. Removing the default (by `remove`, or by `autoremove` when the
+default is an unreachable dependency) makes the newest remaining version the
+default, a release preferred, and the plan says so.
+
+**Commands.** Every command that takes NAME also takes `NAME@SPEC`, where SPEC is
+an exact version or a series (`1`, `1.2`) resolved by the alias rules; a bare
+NAME means the default version. `remove` is the exception: it refuses a bare NAME
+with several versions installed, and a series matching more than one installed
+version (`remove xyz@1` with 1.1.0 and 1.2.3), with error code `ambiguous`, exit
+1, the matching versions in the message and no change (also under `--dry-run`).
+A series matching one installed version, or an exact version, removes that
+version; an installed exact version whose text equals the series key (generic `1`)
+is an exact match.
+
+- `install FILE.slpkg` adds that version (a different archive of an installed
+  name@version replaces that one record). `install NAME[@SPEC]` picks the newest
+  match among installed versions and `--with` archives; bare NAME picks the newest
+  version, a release preferred. An install argument containing `/` or ending in
+  `.slpkg` is an archive; `--key` is required exactly when an archive is supplied.
+  Repository lookup is #9; no other source is searched.
+- `list [NAME]` and `versions NAME` (adds `aliases`: `alias`, `version`, `path`);
+  `current NAME` prints `NAME@VERSION` (` (pinned)` when held); JSON has `name`,
+  `version`, `pinned`, `path`.
+- `use NAME@SPEC` switches the default in a new generation; `pin NAME[@SPEC]`
+  selects and holds (bare: the current default); `unpin NAME` clears the hold.
+  `use` and `pin` validate the new merged tree, so a file conflict or an unsafe
+  merged link graph refuses the switch with no change. While pinned, installs
+  keep the default, `use`/`pin` of another version give error code `pinned`,
+  `remove` of the pinned version is refused with error code `pinned` and no
+  change, also when it is the only installed version of its name (by bare NAME
+  or by `NAME@SPEC`), and `autoremove` keeps it (pinned records are roots). Run
+  `spam unpin NAME` first.
+- `files NAME@SPEC` of a non-default version lists its paths under
+  `current/aliases/NAME@VERSION/`; `info` adds `default` and `pinned`; `owns`
+  reports owners in the active tree (default versions). Shown paths use the
+  normalised state path (`--root /a//b/` is shown as `/a/b`), the same text the
+  alias links on disk contain.
+- `remove`, `use`, `pin`, `unpin`, `mark-*`, `protect` and `unprotect` act on
+  installed records: on a missing or never-activated state directory they fail
+  `not-found` without creating anything (`autoremove` reports no change).
+- Plans list record changes by name@version (`install`/`replace` with a
+  `default` flag, `remove`) and selection changes of names that stay installed:
+  `{"action":"default","from":…,"to":…}`, `pin` and `unpin`.
+
+**Dependencies.** A requirement is satisfied by any installed matching version.
+Graph reconstruction picks, among versions of one name, the newest that matches
+(real names before virtual providers, independent of the default), so autoremove
+drops an older dependency version once a newer one serves the same requirement.
+A package may conflict with other versions of its own name (`conflicts =
+['xyz@<2.0.0']`); such versions are never selected together.
+
+**Limits.** 256 installed versions in total, 4,096 manifest entries across them.
+Alias trees: at most 4,096 entries below one exact alias (implied by the manifest
+bound) and 65,536 filesystem entries in one generation's `aliases/` (exact
+directories, everything below them and the partial links), both checked before
+any link validation and before staging; exceeding them gives error code
+`invalid` with the messages `an alias tree exceeds 4,096 entries` and `alias
+trees exceed 65,536 entries in one generation`. The measurement behind the
+generation bound is in D-090. Every retained generation keeps its alias trees
+(old generations are kept until cleanup, #12).
+Generic versions have no series aliases. Repository versions in `versions`,
+named/system profiles and `~/.local/bin` integration are later items (#8, #9).
+
+### Repository metadata (Stage 8 #9 part 1, D-091)
+
+Library only (`spam/src/{repo_metadata,repo_sign,repo_trust,repository}.rs`); no
+`spam` command uses it yet. The owner's decisions are in D-091: TUF-style roles
+with M-of-N key lists and one targets role (no delegations), package trust needs
+both the signed targets entry and the package's own signature by a publisher key
+that entry names, first trust is the repository's expected name and the SHA-256 of
+one root metadata file obtained from a trusted place, configuration is per scope,
+signing keys are caller-chosen files never read by the library, expired metadata or
+an obviously wrong clock always fails (300-second tolerance), no maximum validity
+period, and the first configured repository that lists a package name for the
+architecture wins entirely. Targets entries carry an explicit kind; `recipe` is
+reserved for #11 and, like any kind this version does not read, is skipped.
+
+**Layout.** Below a repository root (a local directory now, an HTTP base URL in #10):
+
+| File | Role | Specification §11 name |
+|---|---|---|
+| `repository.json` | timestamp: identity, repository version, the snapshot it points to; the only unversioned file and the entry point of every update | `repository.json` |
+| `metadata/root/N.json` | root version N = 1, 2, …: identity, role keys and thresholds | `metadata/` |
+| `metadata/snapshot/N.json` | snapshot version N: the exact targets file of this repository version | `metadata/` |
+| `metadata/targets/N.json` | targets version N: packages, versions, architectures, download locations, checksums, publisher keys, dependency information | `packages.json` |
+| anywhere a targets entry points | `.slpkg` archives (relative path or HTTP(S) URL; may be hosted separately) | — |
+
+Signatures are embedded in every file instead of a separate `signatures/` directory,
+so a file and its signatures can never be read from two different repository
+versions. Snapshot and targets files are named by version (TUF's consistent
+snapshots, always on), so a reader never mixes versions while a repository is
+being replaced.
+
+**Envelope and signed bytes.** Every metadata file is the JSON object
+`{"signatures":[{"key":HEX64,"sig":HEX128},…],"signed":DOCUMENT}` with exactly these
+fields; the generator writes it compactly with a final LF. `signed` is the document's
+JSON text as a JSON string. The signed bytes are that string's decoded UTF-8 bytes,
+exactly; nothing is re-serialised, so there is no canonical-JSON step. Each signature
+is RFC 8032 Ed25519 (not Ed25519ph) over the ASCII bytes `Slopinux repository
+metadata v1`, NUL, the role name (`root`, `timestamp`, `snapshot` or `targets`), NUL,
+and the 32-byte SHA-256 of the signed bytes. Keys are raw Ed25519 public keys written as
+64 lowercase hex digits (the key is its own identifier). A role's threshold counts
+distinct listed keys with at least one valid signature: a key counts once however
+often it appears, unlisted keys are ignored, an invalid signature by a listed key does
+not count. At most 64 signatures per file. The signing tools (`sign`,
+`add_signature`) refuse a second signature by the same key; a reader accepts such a
+file and counts that key once.
+
+**Documents.** All numbers are JSON integers (no fraction or exponent) that fit in
+64 bits. Every object has exactly the fields listed; unknown or missing fields are
+errors. Every document has:
+
+| Field | Meaning |
+|---|---|
+| `type` | the role name; must match the role the file is read as |
+| `spec` | 1 |
+| `repository` | repository identity: 1–128 ASCII characters, alphanumeric first, then alphanumerics and `._+-`; equal in every document of the repository |
+| `version` | ≥ 1 |
+| `issued` | seconds since the Unix epoch (UTC) when signed; `issued < expires` |
+| `expires` | the document is valid while `now < expires` |
+
+- **root** adds `roles`: exactly `root`, `timestamp`, `snapshot` and `targets`, each
+  `{"keys":[HEX64,…],"threshold":M}` with 1–32 distinct keys and 1 ≤ M ≤ keys.
+  The same key may serve several roles.
+- **timestamp** adds `snapshot`, **snapshot** adds `targets`:
+  `{"version":V,"length":L,"sha256":HEX64}`, the exact version, byte length (1 up to
+  the referenced role's file bound) and SHA-256 of the referenced file.
+- **targets** adds `packages`, at most 16,384 entries. Each entry has `kind`. Kind
+  `package` (a binary `.slpkg`) has exactly: `kind`, `name` (the package-name rule),
+  `version` (a valid SPAM version), `architecture` (1–32 distinct identifiers of the
+  `.slpkg` rule), `url` (a relative path under the package path rules, or an
+  `http://`/`https://` URL of at most 2,048 printable ASCII bytes with a host and a
+  path, without spaces, quotes, `<>\^`{|}` or `#`), `length` (1 to 128 MiB),
+  `sha256`, `keys` (1–8 distinct publisher keys allowed to sign the archive), and the
+  arrays `runtime`, `build`, `optional`, `provides`, `conflicts` (each at most 4,096
+  strings, nonempty, ≤ 1,024 bytes, no control characters; 131,072 strings per
+  document). **Architecture rule:** for one package name and version, the
+  architecture sets of all `package` entries are pairwise disjoint, where `any`
+  overlaps every architecture, `any` included; "the same version" means equal
+  precedence, so SemVer spellings that differ only in build metadata (`1.0.0+a`,
+  `1.0.0+b`) are the same version. Within one entry the same holds: an
+  architecture may not be listed twice, and `any` may only stand alone. So
+  `["any"]` next to `["x86_64"]` (either order), `["any"]` twice, or `["any",
+  "x86_64"]` in one entry are refused (`Malformed(Targets)`), while `["x86_64"]`,
+  `["aarch64"]` and `["riscv64"]` for one version are accepted. Skipped entries
+  (below) take no part: they are never installable, so they cannot shadow a
+  package entry. The reader and the writer (`Document::document`, used by
+  `repo_sign::sign`) apply the same rule, and the check is O(n log n) in the
+  architectures listed. The architecture `any` fits every architecture. Kind `recipe` is
+  reserved for signed build recipes (#11). An entry of any other kind than
+  `package` (recipe or unknown; the kind must be a string under the package-name
+  rule) is skipped: it is kept only as `Targets::unread` (its kind, and its `name`
+  if that is a valid package name) so that requesting that name is a defined error
+  (`TargetKind` / `Selection::Unsupported`), and so the document re-writes whole.
+  It is covered by the file's signatures and hash, is never installable and never
+  shadows or changes a `package` entry of the same name.
+
+Bounds on whole files: root 64 KiB, timestamp and snapshot 16 KiB, targets 8 MiB.
+
+**Bootstrap** (`repo_trust::bootstrap(name, root_sha256, transport, now)`). The
+caller supplies the repository name it configured and the SHA-256 of one root
+metadata file, both from a trusted place (decision 3); no key. Root files are read
+from `metadata/root/1.json` upward and only hashed until one's SHA-256 equals the
+given value exactly; earlier files are never parsed. A missing file before a match
+is `Anchor`; no match within 1,024 versions is `TooManyRoots`. The matching file
+must be at its own version's path (`Version(Root)`), meet its own root threshold
+(`Signature(Root)`), name the expected repository (`RepositoryName`) and not be
+issued more than 300 s in the future (`Clock`). The hash fixes the file's whole
+content, so the repository can only make bootstrap fail, never steer it to another
+root. The anchor may be expired: the first update walks forward from it, and only
+the final root must be unexpired. Bootstrap trusts only that root.
+
+**Update** (TUF client workflow, from its specification):
+
+1. `now + 300 s` must not be earlier than the latest `issued` of trusted metadata
+   (`Clock`). The 300-second tolerance is the only clock slack.
+2. Root: read `metadata/root/N+1.json` until it is missing. Each new root must meet
+   the previous root's root threshold (`RootRotation`), its own (`Signature(Root)`),
+   be exactly version N+1 (`Version(Root)`) and keep the repository name
+   (`Repository(Root)`). Each accepted root is kept even if a later step fails, and
+   the trusted files that no longer meet the new root's thresholds are dropped (their
+   version floors stay). The final root must not be expired (`Expired(Root)`). At
+   most 1,024 new roots per update (`TooManyRoots` beyond). Then fast-forward attack
+   recovery: only if a key trusted for the timestamp or snapshot role under the
+   recovery reference is no longer trusted for that role, the trusted timestamp,
+   snapshot and targets files and versions are forgotten. The reference is the
+   timestamp and snapshot key lists of the last root that passed an update's expiry
+   check (stored in the state); afterwards the final root becomes the reference.
+   Adding keys or changing thresholds resets nothing.
+3. Timestamp: `repository.json` must exist (`Missing`), meet the timestamp threshold
+   (`Signature`), name the repository and not be older than the trusted timestamp
+   (`Rollback(Timestamp)`). A version equal to the trusted one is no change: the new
+   file is discarded, whatever it contains, and the trusted timestamp is used; it
+   must still be unexpired (`Expired(Timestamp)`). Otherwise the snapshot reference
+   it names must move forward (below) and the file must be unexpired, and it is
+   accepted.
+4. Snapshot: if the trusted snapshot is exactly the file the timestamp lists (same
+   version, length and SHA-256) it is used without reading (it must be unexpired).
+   Otherwise `metadata/snapshot/V.json` of the listed version must have exactly the
+   listed length and SHA-256 (`Binding`), meet its threshold, be exactly version V
+   (`Version`), not be older than the trusted snapshot (`Rollback(Snapshot)`), name
+   a targets reference that moves forward (below) and be unexpired. 5. Targets: the
+   same against the snapshot's listing.
+
+**Child references move forward** (TUF 5.4.3.2 and 5.5.5). A new timestamp names a
+snapshot and a new snapshot names a targets file, each as (version, length,
+SHA-256). That reference is refused with `Rollback(child role)` if it goes backward
+from any of: the reference the trusted parent names (the stored timestamp's
+snapshot reference, the stored snapshot's targets reference), the stored child
+itself (its version, length and SHA-256), or the child's version floor. Backward
+means a lower version, or the same version naming another file (length or SHA-256
+differs): one version of a role is one file. The trusted parent counts even when its
+child never arrived (an update interrupted after accepting the parent keeps it,
+see *Persisting*) and even when it has expired; after a reload it is the stored
+file, so the rule needs no extra state. A reference the trusted parent already
+names is accepted again and its child is fetched again. When a root change drops
+a stored file (it no longer meets the role's threshold) its reference no longer
+counts, as in TUF, but the floors still do; the recovery reset on key removal
+forgets files and floors, so a removed timestamp key also forgets the references.
+
+Every accepted document must also satisfy `issued ≤ now + 300 s` (`Clock`) and
+`now < expires` (`Expired(role)`); there is no override (decision 6). Checks run in
+the order above, so each input has exactly one defined result.
+
+**Persisting (contract for the integration).** `update` returns `Update { state,
+result }`; both `Update` and `TrustedState` are `#[must_use]`. `state` is ALWAYS the
+state to persist, whatever `result` is: it carries every step TUF persists at once
+even when a later step fails (each accepted root, the recovery reset, the accepted
+timestamp, the accepted snapshot), and equals the previous state when nothing was
+accepted. A caller that saves only on success would let a hidden `root/N+1.json`
+bring back revoked keys or a missing targets file re-open a replay of the older
+release. After a failure at targets the state holds a newer timestamp and snapshot
+than targets: valid, with no usable targets (`NoMetadata`) until an update completes.
+
+**Trusted state** (`TrustedState::to_bytes`/`load`, at most 24 MiB, JSON):
+`{"type":"spam-repository-state","spec":1,"root":ROOTFILE,"recovery":{"timestamp":
+[HEX64,…],"snapshot":[HEX64,…]},"floors":{"timestamp":F,"snapshot":F,"targets":F},
+"files":{"timestamp":FILE|null,"snapshot":FILE|null,"targets":FILE|null}}` where each
+file is the exact metadata file as a JSON string (the latest accepted file of that
+role) and `F = {"version":V,"issued":T}` (version 0 = none, then issued 0). The
+state is untrusted input on load; anything wrong is `State`. Checked: the exact
+format and bounds; the stored root file against its OWN key list and threshold only
+(nothing older is kept to chain it to); the recovery key lists (1–32 distinct keys
+each); every stored file against the stored root's thresholds and name, at exactly
+its floor's version, with an `issued` time not above the floor. Not checked on load:
+the clock and expiry, which `targets` and `update` check against the time they are
+given. `TrustedState::current()` is the stored triple only when the timestamp lists
+exactly the snapshot and it exactly the targets file; `targets(now)` returns its
+targets only while the clock is plausible and root, timestamp, snapshot and targets
+are all unexpired. `last_targets()` is the latest accepted targets document even if
+not current or expired, for selection only (never to install from).
+
+**Packages.** `repository::check_package` accepts an archive only if its length and
+SHA-256 equal the entry (`PackageLength`, `PackageDigest`), its `.slpkg` signature
+verifies with one of the entry's publisher keys (`PackageKey`), and its signed
+package metadata repeats the entry's name, version, architectures, dependency
+arrays, `provides` and `conflicts` exactly (`PackageMismatch`). A malformed archive
+signed by a named key gives `Package(error)`. `fetch_package` reads a relative
+location through the transport (bounded by the listed length); an absolute URL is
+`Location` until HTTP (#10). `repository::describe` builds an entry from a signed
+archive for repository tooling.
+
+**Selection** (decisions 7, 8 and 11): `repository::select(sources, name,
+architecture)` takes every configured repository in configuration order as
+`Source::Verified(targets)` (from `TrustedState::targets(now)`) or
+`Source::Unavailable { reason, last }` (its update failed or its metadata is
+unusable; `last` from `TrustedState::last_targets()`), and returns:
+- `Found(i, entries)`: repository `i` is the first whose verified targets list
+  `name` for `architecture` (an entry listing it or `any`); its entries usable on
+  that architecture, newest first. It wins entirely: later repositories are not
+  consulted, even with newer versions. A repository that has the name only for
+  other architectures is skipped. Only package names count, never `provides`.
+- `Unsupported(i)`: the first repository with the name lists it only in skipped
+  entries (a kind this version does not read).
+- `Unavailable(i, reason)`: repository `i`, before any winner, is unavailable and
+  its last trusted targets listed `name` (for the architecture, or in a skipped
+  entry), or it has no last trusted targets at all, so its names are unknown
+  (assumption recorded in D-091). An unavailable repository whose last targets did
+  not list the name is passed over. The policy is the one function
+  `unavailable_blocks`.
+- `Absent`: no repository lists the name.
+
+**Transport.** `Transport::fetch(path, max)` returns bytes, `NotFound`, `TooLarge`,
+`Refused` or `Io(errno)`. `LocalDirectory` opens an absolute path and every file path
+component by component with `O_NOFOLLOW`, refuses `.`/`..` components and symlinks,
+opens the file once with `O_NONBLOCK` (a FIFO cannot hang it), refuses anything but
+a regular file (FIFOs, devices, directories) and reads at most `max` bytes through
+that same descriptor. Hard-linked files are accepted (decision 12). Repository files
+need no particular owner: trust comes only from signatures.
+
+**Generation.** `repo_sign::sign(document, seeds)` writes a signed file from a
+document value and caller-supplied Ed25519 seeds, refusing any document the reader
+would refuse; `repo_sign::add_signature` adds one more key holder's signature. The
+library never generates, stores or looks for private keys (decision 5).
+
+**Still for the integration PR:** `spam repo add NAME URL` with the root-file
+SHA-256, `repo list/remove/update`, `search`, install from repositories, per-scope
+configuration and state files (decision 4), persisting `Update::state` after every
+update, repository tooling commands and key files (mode 0600, outside state and
+repository directories), HTTP (#10) and recipes (#11).
+
+Tests: `spam-unit` has named cases for every role's valid and malformed input,
+thresholds, each acceptance criterion 9 result above, hash bootstrap, persisted
+progress and replays after reload, equal versions, recovery on removal only, root
+walks to the 1,024 bound, selection and the local transport; `spam-fuzz` adds 12,000
+generated inputs per role document, 12,000 trusted states, 12,000 multi-update
+scenarios checked against an oracle written from TUF's numbered steps (result and
+exact persisted state after every call), 12,000 selections against an oracle of the
+owner's rules, and one bit flipped in every byte of every role file of a repository
+in which each signature is needed, plus every byte of snapshot and targets with the
+listings above re-signed.
+
+### Development workflow
+
+The pinned Rust toolchain is 1.96.0 with Clippy, no Cargo and no external crates.
+Library modules go in `spam/src/`. Programs use the Makefile's `RUST_PROGRAM` macro
+with `$(SPAM_RLIB)` and, when needed, `$(SLOPCRYPTO_LIB)` as its fourth argument.
+Add each program's audit stamp to `all`, a Clippy target for every no_std crate
+root, and comparisons to `scripts/tests/repro-test.sh`. Main functions use
+`sloplibc::entry!` and take byte-string arguments; handle output errors. Keep FFI
+identical to the hand-written C headers, and allocate the resolver's 64 KiB buffer
+on the heap when adding HTTP (#10).
+
+Makefile artifact targets are **absolute**: use a phony target or
+`make "$PWD/build/..."`; a relative `make build/bin/...` can miss a rebuild.
+Compiler-emitted helpers must come from C sloplibc with tests and a decision record;
+never relax the ELF audit or supply them from compiler_builtins. Keep sysroot panic
+path remapping and its audit tests. zsh does not word-split a multi-flag variable;
+use explicit arguments for compiler experiments.
+
+Use a feature branch and a PR; the owner merges protected `main`. Retarget stacked
+PRs before deleting their base branches; never rebase pushed commits. Test parsers
+with defined malformed-input errors, generated inputs with invariants, independent
+oracles and deliberate broken variants that the tests demonstrably reject.
+`make check` and `make run-tests` can run concurrently with separate BUILD
+paths; record actual results in STATUS.md. Match KERNEL to the installed module
+version. The experimental Rust-rewrite branch is not accepted; only its build/audit
+pieces were taken in #75. The competing C sloppkg PR #78 is closed without merging;
+#4 did not reuse its implementation. Non-blocking follow-up #81 is recorded in
+STATUS.md; #79, #80 and #82 were fixed on `main`.
+
+### Package format version 1 (Stage 8 #4, D-096)
+
+The owner chose a native indexed container with each regular file compressed
+separately. All integers below are unsigned, little-endian. There is no padding.
+
+| Offset | Bytes | Meaning |
+|---|---|---|
+| 0 | 8 | Magic: `53 4c 50 4b 47 00 0d 0a` (`SLPKG`, NUL, CR, LF) |
+| 8 | 4 | Format version: 1 |
+| 12 | 4 | Flags: 0; unknown flags are rejected |
+| 16 | 8 | JSON index length in bytes |
+| 24 | 8 | Compressed payload length in bytes |
+| 32 | index length | UTF-8 JSON index |
+| after index | payload length | Contiguous gzip streams, one per regular file |
+| after payload | 64 | Ed25519 signature |
+
+The exact file length must be `32 + index_length + payload_length + 64`. Version 1
+readers reject other versions; future readers must retain a v1 decoding path when
+adding versions. Files have no timestamps, owner IDs, xattrs or implicit defaults.
+
+The signature message is the ASCII bytes `Slopinux .slpkg v1`, followed by one NUL
+byte, followed by the 32-byte SHA-256 digest of **all preceding archive bytes**
+(header, index and compressed payload). This is ordinary RFC 8032 Ed25519 over that
+message, not Ed25519ph. The verification API takes an externally trusted 32-byte
+public key; there is no self-trusting key in the archive. Key selection and trust
+policy arrive with the CLI/keyring/repositories in later work items.
+
+The JSON root has exactly two fields: `package` (the complete original TOML text)
+and `files` (an array). Each file record has exactly these eight fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path` | string | Relative UTF-8 path, sorted strictly by bytes; directories precede their descendants |
+| `kind` | string | `file`, `directory`, or `symlink` |
+| `mode` | integer | Permission bits 0–0777, decimal in JSON; symlinks must use 0777 |
+| `size` | integer | Uncompressed file length, link-target byte length, or zero for a directory |
+| `offset` | integer | Regular file's byte offset into payload; zero for other types |
+| `length` | integer | Regular file's compressed byte length; zero for other types |
+| `sha256` | string | 64 lowercase hex characters: digest of file bytes, link-target bytes, or empty bytes for a directory |
+| `target` | string | Relative symlink target, otherwise empty |
+
+Regular-file offsets must cover the entire payload contiguously in index order,
+without gaps, overlaps or unused bytes. Each stream is a complete RFC 1952 gzip
+file; concatenated members are accepted and their output sizes are added. CRC32,
+ISIZE and optional header CRC are checked independently of archive signatures.
+The writer emits one member, zero MTIME, no optional fields, OS=255, and deterministic
+fixed-Huffman/LZ77 or stored DEFLATE blocks. The reader also supports dynamic trees.
+JSON output uses the deterministic writer described below; signatures authenticate
+the actual bytes rather than a reserialised interpretation.
+
+`package` must parse as the documented TOML subset. `[package]` requires nonempty
+string fields `name`, `version`, `description`, `license`, `maintainer` and a nonempty
+`architecture` array of identifier strings. Name is at most 128 ASCII characters,
+starts with an alphanumeric character and otherwise allows alphanumerics plus
+`._+-`; version follows the rules below. The other strings are at most 4,096 bytes
+and contain no controls. Architecture identifiers are at most 64 ASCII characters
+(alphanumerics, `_`, `-`), at most 32 entries. `[dependencies]` requires `runtime`,
+`build` and `optional` arrays (empty is valid), each at most 4,096 nonempty strings
+of at most 1,024 bytes without controls. Dependency syntax is interpreted by #6;
+other TOML fields are preserved for installation/build metadata.
+
+Paths are at most 4,095 bytes and 128 components, each at most 255 bytes. Empty,
+absolute, dot, dot-dot and control-character components are rejected. Every parent
+must appear explicitly as a directory; duplicate paths and non-directory parents
+are errors. Link targets may contain `.` and `..`, but cannot be absolute or empty;
+the complete graph is expanded before processing `..`, with at most 40 symlink
+hops and 8,192 component steps per link. Escapes, cycles and traversal through a
+regular file are refused. Dangling links confined within the root are allowed.
+Hard links, devices, FIFOs, sockets and modes outside 0777 are rejected.
+
+The initial APIs are `package::build`, `package::verify`, and
+`VerifiedPackage::extract_at`. Verification has **no filesystem access** and checks
+all signatures, metadata, paths, gzip streams and per-entry checksums before it
+returns an immutable verified object. Extraction creates a new 0700 directory under
+a caller-controlled parent descriptor; it refuses an existing destination, walks
+every directory using `O_NOFOLLOW`, creates regular files exclusively, and creates
+symlinks last. It fsyncs files and directories and applies final directory modes
+children-first. Ownership stays with the caller; the package root remains 0700.
+A restrictive umask can cause an explicit creation/open failure; the library does
+not change the process umask.
+
+Bounds: archive at most 128 MiB including signature; index at most 1 MiB; TOML at
+most 64 KiB; 4,096 entries; total unpacked file/target bytes at most 256 MiB.
+The current reader and writer operate in memory. An invalid archive changes no
+files. An I/O error can leave a private staging directory, never an overwritten
+existing destination. Atomic publication, database updates and recovery belong to
+#5; this API alone is not an installer. All failures are typed errors; allocation
+failure follows the abort policy of D-065. Crypto has not had an independent review.
+
+Host verification is `make spam-unit-run spam-fuzz-run spam-codec-run
+spam-package-run`; QEMU verification uses `make run-test-spam-unit`
+(`SPAM_UNIT_TIMEOUT=180` by default for exhaustive signatures under TCG). The host unit
+runner changes into its own scratch directory under `build/`; do not execute the
+unit/extraction probes directly in the repository or another host directory.
+
+### Formats and versions (Stage 8 #3)
+
+Implemented in `spam/src/` (`toml.rs`, `json.rs`, `version.rs`) and tested by
+`spam-unit` (hand-made cases) and `spam-fuzz` (generated inputs). D-067 records the
+choices below.
+
+**TOML subset** (for `package.toml`, recipes and configuration). A document is UTF-8
+text with LF or CRLF line endings. Supported:
+
+- comments (`#` to the end of the line), blank lines;
+- `key = value`, one per line; keys are bare (`A-Z a-z 0-9 _ -`), basic-quoted or
+  literal-quoted, and may be dotted (`a.b = 1`, spaces allowed around the dots);
+- `[table]` and `[[array.of.tables]]` headers, including sub-tables of the last
+  element of an array of tables;
+- basic strings (`"..."`, escapes `\b \t \n \f \r \" \\ \uXXXX \UXXXXXXXX`,
+  Unicode scalar values only) and literal strings (`'...'`), each on one line;
+- decimal integers in 64 bits: optional sign, no leading zero, `_` only between digits;
+- `true` and `false`;
+- arrays (`[1, 2]`, over several lines, comments inside, trailing comma allowed);
+- inline tables on one line (`{ a = 1, b = "x" }`) with simple keys, no trailing
+  comma.
+
+Reported as unsupported, never guessed: floating-point numbers (including `inf` and
+`nan`), dates and times, multi-line strings, hexadecimal, octal and binary integers,
+dotted keys inside inline tables. Every redefinition is an error: a key twice, a table
+header twice, a header for a table made by dotted keys or inline, an array of tables
+after a table of the same name or the reverse, and dotted keys reaching into a table
+defined by a header. Arrays and inline tables nest at most 32 deep and a key has at
+most 32 parts. Errors give the line and the column (in characters).
+
+**JSON** (generated metadata and `--json` output) follows RFC 8259, with these rules:
+the input must be UTF-8; nesting is at most 64 deep; duplicate object keys are an
+error; `\u` escapes must be scalar values (surrogates only as pairs); numbers keep
+their exact text (always valid number syntax) and convert to 64-bit integers without
+rounding. Errors give the line and the column in characters, as for TOML. Output is
+deterministic: object keys are sorted, compact output has no whitespace, pretty
+output indents by two spaces and ends with a newline. Signatures always cover the
+written bytes, never a value re-parsed from other text (`1`, `1.0` and `1e0` are
+different numbers).
+
+**Versions.** A version is at most 128 characters of ASCII letters, digits and
+`. - + _ ~`, starts with a letter or digit and has no empty part. A version that is
+valid Semantic Versioning 2.0.0 orders by SemVer precedence (build metadata ignored).
+Any other version is *generic* and orders by the Debian/RPM convention: it is split at
+`.`, `-`, `+` and `_` and between digits and letters; numbers compare numerically,
+letters bytewise, and `~` starts a pre-release, so
+`1.0~rc1 < 1.0 < 1.0a < 1.0.1` and `9.6 < 9.6p1 < 9.7`. Both kinds are placed in one
+order (a SemVer pre-release counts as `~` plus its identifiers), so SemVer and generic
+versions of a package can be compared and sorted consistently. A *pre-release* is a
+SemVer version with a `-` part or a generic version with `~`. Text that starts like
+SemVer with a pre-release or build part (`1.0.0-...`, `1.0.0+...`) must be valid
+SemVer: `1.0.0-rc_1` or `1.0.0-01` is an error, never a generic version (which would
+sort after `1.0.0`). This includes zero-padded calendar versions with a suffix:
+`2024.01.15` is a generic version, but `2024.01.15-1` is an error (leading zero in a
+SemVer number); write `2024.1.15-1`, or use a fourth part such as `2024.01.15.1`. The
+error names the cause: a leading zero in one of the three numbers, a leading zero in a
+numeric pre-release identifier, a number beyond 64 bits, or a pre-release or build
+identifier with a character other than a letter, digit or `-`. Versions with equal
+precedence but different text (`1.0.0+a`, `1.0.0+b`; `1.01`, `1.1`) are different
+versions, ordered by their text.
+
+**Constraints** (`spam install xyz@1.2`, dependencies): `*`, or comparators joined
+by `,` that must all hold:
+
+| Form | Meaning |
+|---|---|
+| `1`, `1.2`, `1.2.3`, `9.6` | prefix: versions whose leading parts are these (`1.2` is the 1.2 series; for a generic version, its leading segments) |
+| `=V` (or `==V`) | exactly V (by precedence; build metadata ignored). Against a SemVer version a short V is filled with zeros: `=1.2` is `=1.2.0`, never 1.2.5 (for the series, write `1.2`); against a generic version V is taken as written (`=9.6` is not `9.6p1`) |
+| `>V`, `>=V`, `<V`, `<=V` | by the order above; a SemVer prefix compares only the parts it gives (`>1.2` means after the whole 1.2 series, and `<1.0` does not include `1.0~rc1` or `1.0.0-rc.1`, which belong to the 1.0 series) |
+| `^V` | SemVer only, bound and candidate: `>=V` and below the next breaking version (`^1.2.3` < 2.0.0, `^0.2.3` < 0.3.0, `^0.0.3` < 0.0.4) |
+| `~V` | SemVer only, bound and candidate: `>=V` and below the next minor (`~1.2.3` < 1.3.0) or, for `~1`, the next major |
+
+`^` and `~` never match a generic version, and a version with fewer than three parts
+(`1.2`, `2024`) is generic: for such packages use a prefix (`1.2`) or `>=`/`<`.
+
+A pre-release matches only a constraint that names a pre-release of the same release
+(`>=1.0.0-rc.1` matches `1.0.0-rc.2` but not `1.1.0-rc.1`; `>=2.0~rc1` matches
+`2.0~rc2`), so `spam install xyz` never picks a pre-release by accident. A
+pre-release constraint should use the same style (SemVer `-` or generic `~`) as the
+package's versions: across styles the single order above decides, where a SemVer
+pre-release identifier that is not a number sorts above generic text, so
+`>=2.0.0-rc.1` does not match `2.0.0~rc2`. A constraint has at most 16 comparators and
+128 characters.
+
+## Specification
+
+**SPAM — Slop PAcker Manager**  
+**Project Specification & Development Guidelines**
+
+- Project name: SPAM (Slop PAcker Manager)
+- CLI executable: spam
+- Package extension: .slpkg
+- Target OS: Slopinux (x86_64 initially)
+- Primary goal: Build a modern, powerful, secure, flexible and user-friendly Linux package manager.
+
+### 1. Project Vision
+
+SPAM should be a next-generation package manager designed to provide a significantly better package management experience than traditional package managers such as pacman, apt and dnf.
+
+It should combine the best ideas from Nix, Guix, Homebrew, Conda and traditional Linux package managers while introducing its own features and workflow.
+
+SPAM must prioritize:
+
+- Excellent user experience.
+- Multiple versions of the same package installed simultaneously.
+- Intelligent dependency management.
+- Explicit distinction between user-installed packages and dependencies.
+- Per-user package installation without root privileges.
+- System-wide package installation.
+- Easy package creation and distribution.
+- Binary package installation and local source compilation.
+- Transactional operations and rollback.
+- Secure package distribution and verification.
+- Flexible repository management.
+- Extensibility and portability.
+
+SPAM should not simply be another traditional package manager. Its architecture should make advanced package management features easy and intuitive.
+
+The package manager should eventually be usable on Linux distributions other than Slopinux.
+
+### 2. Naming and Terminology
+
+Use the following terminology consistently:
+
+- SPAM: Slop PAcker Manager.
+- spam: CLI executable.
+- .slpkg: Native package archive format.
+- Package: An installable software component.
+- Repository: A source of package metadata and package archives.
+- Store: A location containing installed package versions.
+- Profile: An isolated package installation scope.
+- Explicit package: A package explicitly requested by the user.
+- Dependency: A package installed to satisfy another package's requirements.
+- Build recipe: Instructions describing how to build a package.
+- Transaction: A collection of package operations executed as one logical operation.
+
+### 3. Package Installation Reasons
+
+One of SPAM's most important features is intelligent package ownership tracking.
+
+Every installed package must have an installation reason.
+
+Supported reasons:
+
+- explicit: The user explicitly requested the package.
+- dependency: The package was installed automatically to satisfy another package.
+- protected: The package must not be automatically removed.
+
+Example:
+
+```sh
+spam install firefox
+```
+
+
+Result:
+
+```text
+firefox    explicit
+gtk4       dependency
+glib2      dependency
+zlib       dependency
+```
+
+
+If the user subsequently executes:
+
+```sh
+spam install gtk4
+```
+
+
+GTK4 must become explicit.
+
+Removing Firefox must never automatically remove GTK4.
+
+Implement:
+
+```sh
+spam install <package>
+spam remove <package>
+spam autoremove
+spam mark-explicit <package>
+spam mark-dependency <package>
+spam protect <package>
+spam unprotect <package>
+```
+
+
+autoremove must only remove packages that:
+
+- Are marked as dependencies.
+- Are not required by any remaining installed package.
+- Are not protected.
+- Are not explicitly installed in the relevant profile.
+
+Installation reasons must be tracked separately for each profile.
+
+Dependency tracking must use a complete dependency graph rather than relying exclusively on installation timestamps or package flags.
+
+### 4. Installation Scopes and Profiles
+
+SPAM must support installing packages without root privileges.
+
+There must be at least two primary installation scopes.
+
+#### 4.1 User scope
+
+Packages installed only for the current user.
+
+Example:
+
+```sh
+spam install neovim
+spam install --user neovim
+```
+
+
+Suggested directories:
+
+```text
+~/.local/share/spam/
+├── store/
+├── profiles/
+├── database/
+├── cache/
+└── repositories/
+```
+
+
+User executables should be accessible through:
+
+```text
+~/.local/bin/
+```
+
+
+User libraries should be stored in appropriate user-specific locations.
+
+Normal user installation must never modify system directories or system package databases.
+
+#### 4.2 System scope
+
+Packages available to all users.
+
+Example:
+
+```sh
+sudo spam install --system firefox
+```
+
+
+Suggested directories:
+
+```text
+/var/lib/spam/
+├── store/
+├── profiles/
+├── database/
+├── cache/
+└── repositories/
+```
+
+
+System-wide executable and library integration must be managed safely.
+
+System installation requires appropriate privileges.
+
+#### 4.3 Project environments
+
+SPAM should eventually support isolated project environments.
+
+Example:
+
+```sh
+spam env create myproject
+spam env install myproject python
+spam env install myproject nodejs
+spam env shell myproject
+spam env remove myproject
+```
+
+
+Different projects must be able to use different versions of the same software without interfering with each other.
+
+Profiles must have independent dependency graphs, installation reasons and active version selections.
+
+### 5. Multiple Versions and Version Aliases
+
+This is a core SPAM feature.
+
+Multiple versions of the same package must be installable simultaneously.
+
+Example:
+
+```sh
+spam install xyz@1.1.0
+spam install xyz@1.2.3
+spam install xyz@2.0.0
+```
+
+
+All three versions must coexist.
+
+Suggested store structure:
+
+```text
+store/
+└── xyz/
+    ├── 1.1.0/
+    ├── 1.2.3/
+    └── 2.0.0/
+```
+
+#### 5.1 Automatic aliases
+
+SPAM must generate aliases pointing to the appropriate installed versions.
+
+Example:
+
+```text
+xyz       -> xyz@1.2.3
+xyz@1     -> xyz@1.2.3
+xyz@1.2   -> xyz@1.2.3
+xyz@1.1   -> xyz@1.1.0
+xyz@2     -> xyz@2.0.0
+```
+
+
+Alias rules:
+
+- xyz points to the default version.
+- xyz@1 points to the newest installed compatible version in major version 1.
+- xyz@1.2 points to the newest installed compatible version in the 1.2 series.
+- xyz@1.1 points to the newest installed compatible version in the 1.1 series.
+- Fully qualified versions identify exact versions.
+
+Version selection must use proper semantic version comparison when packages follow SemVer.
+
+Aliases must be generated and managed automatically.
+
+Aliases must not contain actual package files. They should reference immutable versioned installations.
+
+#### 5.2 Version management commands
+
+Implement:
+
+```sh
+spam list xyz
+spam use xyz@1.1.0
+spam current xyz
+spam versions xyz
+spam pin xyz@1.2.3
+spam unpin xyz
+spam install xyz@1
+spam install xyz@1.2
+```
+
+
+Version selection must be profile-specific.
+
+Different environments must be allowed to select different versions of the same package.
+
+### 6. Package Archive Format (.slpkg)
+
+SPAM must use its own native package archive format: .slpkg.
+
+The format should be documented, versioned and designed for long-term compatibility.
+
+A package must contain:
+
+- Package metadata.
+- Package name.
+- Package version.
+- Architecture.
+- Description.
+- License.
+- Maintainer information.
+- Runtime dependencies.
+- Optional dependencies.
+- Build dependencies.
+- Package files.
+- File permissions.
+- Symbolic link information.
+- Checksums.
+- Package signature.
+- Installation metadata.
+
+Suggested logical structure:
+
+```text
+xyz-1.2.3.slpkg
+├── metadata/
+│   ├── package.toml
+│   ├── files.json
+│   └── checksums.sha256
+├── payload/
+└── signatures/
+    └── package.sig
+```
+
+
+This is a logical structure, not a requirement to use an uncompressed directory archive internally.
+
+The actual archive implementation should be selected with consideration for security, performance, random access and compression.
+
+The archive format must support future format versions and backward compatibility.
+
+### 7. Package Creation and Build System
+
+Creating packages should be easy.
+
+Users must be able to create their own packages without needing to modify SPAM itself.
+
+Suggested package recipe:
+
+```text
+xyz/
+├── package.toml
+├── build.sh
+├── patches/
+├── sources/
+└── checksums
+```
+
+
+Example package.toml:
+
+```toml
+[package]
+name = "xyz"
+version = "1.2.3"
+description = "Example package"
+license = "MIT"
+architecture = ["x86_64"]
+
+[source]
+url = "https://example.com/xyz-1.2.3.tar.gz"
+sha256 = "..."
+
+[dependencies]
+runtime = ["glibc", "zlib"]
+build = ["gcc", "cmake", "ninja"]
+optional = []
+
+[build]
+script = "./build.sh"
+```
+
+
+Example commands:
+
+```sh
+spam build ./xyz
+spam build ./xyz --install
+spam package ./xyz
+spam install ./xyz-1.2.3.slpkg
+```
+
+
+The build system must support:
+
+- Source downloads.
+- Checksum verification.
+- Patches.
+- Build scripts.
+- Runtime dependencies.
+- Build-time dependencies.
+- Optional dependencies.
+- Build configuration options.
+- Cross-compilation.
+- Build caching.
+- Reproducible builds where possible.
+- Custom package recipes.
+- Binary package generation.
+
+Build dependencies must not automatically become runtime dependencies.
+
+Build scripts execute arbitrary code and must therefore be treated as untrusted unless explicitly trusted.
+
+Provide isolated build environments and never silently grant build scripts unrestricted system access.
+
+### 8. Binary and Source Installation
+
+SPAM must support two installation methods.
+
+Binary installation
+
+```sh
+spam install firefox
+```
+
+
+SPAM downloads a prebuilt .slpkg package from a configured repository.
+
+Source installation
+
+```sh
+spam build firefox
+spam install --build firefox
+```
+
+
+SPAM builds the package locally using its build recipe.
+
+Users should be able to select the preferred installation method.
+
+Example:
+
+```sh
+spam install firefox --binary
+spam install firefox --build
+```
+
+
+The package manager should support caching locally built packages.
+
+A locally built package must be distinguishable from an official repository binary in package metadata.
+
+### 9. Dependency Resolver
+
+SPAM must implement a robust dependency resolver.
+
+Requirements:
+
+- Recursive dependency resolution.
+- Version constraints.
+- Multiple versions of dependencies.
+- Runtime and build dependencies.
+- Optional dependencies.
+- Dependency conflict detection.
+- Circular dependency detection.
+- Virtual packages and capabilities.
+- Reverse dependency lookup.
+- Dependency graph visualization.
+
+Example:
+
+```sh
+spam deps firefox
+spam rdeps zlib
+spam graph firefox
+```
+
+
+The resolver must be profile-aware.
+
+It must not silently modify another profile to satisfy a dependency.
+
+It must show the user a clear installation plan before executing potentially destructive operations.
+
+### 10. Transaction System
+
+All package modifications should be transactional.
+
+Example commands:
+
+```sh
+spam upgrade
+spam rollback
+spam history
+spam transaction list
+spam install firefox --dry-run
+```
+
+
+A transaction should:
+
+- Resolve dependencies.
+- Calculate required changes.
+- Download packages.
+- Verify package signatures and checksums.
+- Prepare package installations.
+- Validate file conflicts.
+- Activate the new profile state.
+- Record the transaction.
+
+If an operation fails, the previously active profile must remain usable.
+
+Prefer immutable package installations and atomic profile switching.
+
+Rollback should restore a previous package state without requiring users to reinstall everything manually.
+
+### 11. Repository System
+
+SPAM must support multiple repositories.
+
+Repositories should be independent of any specific hosting provider.
+
+Support static HTTP/HTTPS repository hosting.
+
+GitHub Pages and GitHub Releases should be usable as hosting infrastructure, but SPAM must not depend on GitHub.
+
+Suggested repository structure:
+
+```text
+repository/
+├── repository.json
+├── packages.json
+├── signatures/
+└── metadata/
+```
+
+
+Package archives can be hosted separately from repository metadata.
+
+Repository metadata must include:
+
+- Repository identity.
+- Repository version.
+- Package names.
+- Available package versions.
+- Architecture compatibility.
+- Download URLs.
+- Package checksums.
+- Package signatures.
+- Dependency information.
+
+Example commands:
+
+```sh
+spam repo list
+spam repo add <name> <url>
+spam repo remove <name>
+spam repo update
+spam search firefox
+```
+
+
+Users must be able to create and host their own repositories.
+
+### 12. Security and Cryptography
+
+Security is a fundamental requirement.
+
+Integrate with slopcrypto where appropriate.
+
+Requirements:
+
+- SHA-256 package integrity verification.
+- Ed25519 digital signatures.
+- Trusted public keys.
+- Signed repository metadata.
+- Secure key management.
+- Key rotation.
+- Metadata expiration.
+- Rollback protection.
+- Package authenticity verification.
+- Secure HTTPS downloads.
+- Safe archive extraction.
+- Path traversal protection.
+- Symlink extraction protection.
+- File ownership validation.
+- Protection against malicious package scripts.
+
+Never execute package installation scripts as root without an explicit and carefully designed security policy.
+
+A package must be verified before installation.
+
+Do not trust a package merely because it was downloaded over HTTPS.
+
+Consider implementing The Update Framework (TUF) concepts for repository security, including root, targets, snapshot and timestamp metadata.
+
+Private signing keys must never be stored in public repositories.
+
+### 13. File Management
+
+SPAM must maintain a complete database of files owned by every installed package.
+
+It must support:
+
+- File ownership lookup.
+- File conflict detection.
+- File permission tracking.
+- Symlink tracking.
+- Package verification.
+- Missing file detection.
+- Modified file detection.
+- Safe package removal.
+
+Commands:
+
+```sh
+spam owns /usr/bin/example
+spam files firefox
+spam verify firefox
+spam check
+```
+
+
+Removing one package must never accidentally remove files belonging to another package.
+
+The package manager must distinguish package-managed files from user-generated data.
+
+### 14. Additional Features
+
+SPAM should eventually support:
+
+```sh
+spam info firefox
+spam list
+spam list --explicit
+spam list --dependencies
+spam outdated
+spam upgrade
+spam clean
+spam cache clean
+spam export
+spam import
+spam lock
+spam unlock
+spam doctor
+spam config
+spam completion
+```
+
+
+Additional capabilities:
+
+- Package pinning.
+- Lockfiles.
+- Package export and import.
+- Custom repositories.
+- Package signing.
+- Package verification.
+- Package search.
+- Package recommendations.
+- Package groups and metapackages.
+- Automatic cache management.
+- Update notifications.
+- Configurable mirrors.
+- Download resume.
+- Parallel downloads.
+- Progress indicators.
+- Shell completion.
+- JSON output for scripting.
+- Human-readable error messages.
+
+### 15. CLI Design
+
+The CLI should be intuitive and consistent.
+
+Examples:
+
+```sh
+spam install firefox
+spam remove firefox
+spam search firefox
+spam info firefox
+spam list
+spam update
+spam upgrade
+spam autoremove
+spam build ./my-package
+spam rollback
+spam doctor
+```
+
+
+Support useful flags:
+
+```sh
+--user
+--system
+--profile
+--version
+--binary
+--build
+--dry-run
+--yes
+--verbose
+--json
+```
+
+
+Avoid unnecessary command complexity.
+
+The default behavior should be safe and predictable.
+
+For example, spam install without an explicit scope should install into the current user's scope when running as a normal user.
+
+Do not silently escalate privileges.
+
+### 16. Architecture and Code Quality
+
+The implementation should be modular.
+
+Suggested modules:
+
+```text
+spam/
+├── cli/
+├── core/
+├── resolver/
+├── installer/
+├── remover/
+├── store/
+├── profiles/
+├── versions/
+├── aliases/
+├── builder/
+├── repository/
+├── downloader/
+├── transactions/
+├── database/
+├── security/
+├── archive/
+└── config/
+```
+
+
+Each module should have a clearly defined responsibility.
+
+Separate the CLI from package management logic.
+
+Prefer reusable libraries and well-defined internal APIs.
+
+Use robust error handling.
+
+Avoid unnecessary dependencies.
+
+Document public APIs and package format specifications.
+
+Write automated tests for critical functionality.
+
+### 17. Development Priorities
+
+Do not attempt to implement every feature simultaneously.
+
+Develop SPAM incrementally.
+
+Suggested phases:
+
+##### Phase 1 — Core
+
+- CLI.
+- Package metadata.
+- .slpkg format.
+- Local package installation.
+- Package database.
+- Package removal.
+- Explicit/dependency tracking.
+
+##### Phase 2 — Dependency Management
+
+- Dependency resolver.
+- Version constraints.
+- Reverse dependencies.
+- Autoremove.
+- Conflict detection.
+
+##### Phase 3 — Multi-version Support
+
+- Versioned store.
+- Multiple installed versions.
+- Automatic aliases.
+- Version selection.
+- Version pinning.
+
+##### Phase 4 — User and System Profiles
+
+- Per-user installation.
+- System-wide installation.
+- Independent package databases.
+- Profile management.
+
+##### Phase 5 — Repositories
+
+- Static repository format.
+- Repository metadata.
+- Binary downloads.
+- Signature verification.
+- Repository management.
+
+##### Phase 6 — Build System
+
+- Package recipes.
+- Source downloads.
+- Local compilation.
+- Build dependencies.
+- Build isolation.
+- Binary package generation.
+
+##### Phase 7 — Advanced Features
+
+- Transactional installations.
+- Rollback.
+- Lockfiles.
+- Project environments.
+- Reproducible builds.
+- Advanced repository security.
+
+### 18. Important Design Principles
+
+These principles must guide all development decisions:
+
+- Never sacrifice package database consistency for convenience.
+- Never remove explicitly installed packages through automatic dependency cleanup.
+- Never require root for ordinary per-user package installations.
+- Never assume only one version of a package can exist.
+- Never overwrite another installed package's files without resolving the conflict.
+- Never trust downloaded packages without cryptographic verification.
+- Never execute untrusted build scripts with unrestricted privileges.
+- Never make repository hosting dependent on GitHub.
+- Keep installed package versions separate from version aliases.
+- Make package operations transactional whenever possible.
+- Keep profiles and installation reasons independent.
+- Make errors understandable and actionable.
+- Prefer simple, composable interfaces over complicated command syntax.
+- Preserve backward compatibility of package formats whenever possible.
+- Design for extensibility without overengineering the initial implementation.
+
+### 19. Final Goal
+
+SPAM should become a package manager that makes traditional Linux package management feel unnecessarily restrictive.
+
+Users should be able to:
+
+- Install packages without root.
+- Install packages system-wide when necessary.
+- Keep multiple versions simultaneously.
+- Switch between versions effortlessly.
+- Understand which packages they installed themselves.
+- Remove unused dependencies safely.
+- Build packages locally.
+- Create and distribute their own packages.
+- Manage independent environments.
+- Roll back failed upgrades.
+- Use custom repositories.
+- Trust the integrity and authenticity of their packages.
+
+The user experience should be simple even when the underlying implementation is sophisticated.
+
+The ultimate goal: SPAM should be one of the most flexible, powerful, secure and enjoyable package managers available for Linux.
