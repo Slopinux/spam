@@ -2,7 +2,7 @@
 
 ## SPAM test repositories
 
-See the [current channel notes](LIVE-REPO.md) for `core`, `extra`, `community`
+See the [current channel notes](https://github.com/Slopinux/slopinux/blob/main/docs/spam/LIVE-REPO.md) for `core`, `extra`, `community`
 and `dev`.
 
 **Historical inventory:** The `main` test repository at `https://spam.piwo.ovh`
@@ -392,13 +392,13 @@ contains). Item #8 is implemented; its local targeted validation is in STATUS.md
 and the full `make check`/`make run-tests` evidence comes from the PR's CI.
 PR #100's CI is green and it is ready for review; that CI predates items #6–#8.
 This is the next-session entry point, not a second specification. The repository,
-[STATUS.md](STATUS.md), [docs/spam/README.md](README.md) and [DECISIONS.md](../DECISIONS.md) (index; SPAM decisions in [spam/DECISIONS.md](DECISIONS.md)) remain the
+[STATUS.md](STATUS.md), [docs/spam/README.md](README.md) and [DECISIONS.md](https://github.com/Slopinux/slopinux/blob/main/docs/DECISIONS.md) (index; SPAM decisions in [spam/DECISIONS.md](DECISIONS.md)) remain the
 sources of truth. Refresh this handoff when the next milestone changes its facts.
 
 ## Start here
 
 1. Read `AGENTS.md`, [STATUS.md](STATUS.md) (claims, known issues and next tasks), and
-   [ROADMAP.md](../ROADMAP.md) Stage 8, including all 13 owner-confirmed criteria.
+   [ROADMAP.md](https://github.com/Slopinux/slopinux/blob/main/docs/ROADMAP.md) Stage 8, including all 13 owner-confirmed criteria.
 2. Read docs/spam/README.md's implementation notes and unchanged owner specification, especially
    installation reasons (§3), dependency resolution (§9) and transactions (§10).
 3. Read decisions D-064–D-067, D-088–D-090, D-093, D-096 (container) and D-097

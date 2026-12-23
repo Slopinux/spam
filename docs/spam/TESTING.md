@@ -1,7 +1,7 @@
 # spam tests
 
-Shared rules, deadlines and quality gates: [TESTING.md](../TESTING.md). Statements that cite
-STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](../STATUS-ARCHIVE.md).
+Shared rules, deadlines and quality gates: [TESTING.md](https://github.com/Slopinux/slopinux/blob/main/docs/TESTING.md). Statements that cite
+STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://github.com/Slopinux/slopinux/blob/main/docs/STATUS-ARCHIVE.md).
 
 - `make spam-unit-run` (part of `make check`) — Stage 8 #3 (D-067): 578 hand-made
   checks of SPAM's JSON, TOML-subset, version and constraint parsers: valid documents
@@ -2073,7 +2073,7 @@ package.
 
 | Suite | Needs |
 |---|---|
-| `run-test-slopcc-package` (`tests/spam/slopcc-package.rs`) | the packages of `slopcc` that this repository builds, and the source of `spam`'s library: [what to change first](../DECENTRALIZATION.md#moving-a-component) |
+| `run-test-slopcc-package` (`tests/spam/slopcc-package.rs`) | the packages of `slopcc` that this repository builds, and the source of `spam`'s library: [what to change first](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md#moving-a-component) |
 | `slopsh-test`, `slopsh-test-ubsan` and their `slopcc` builds (`slopsh-spam-path-test.py`) | `slopsh` |
 | `run-test-stage6-packages`, `stage6-packages-test`, `locked-image-test`, the Stage 10 suites | the base packages and images |
 | `release-test`, `sdk-test`, `run-test-sdk`, `split-test` | the SDK |
