@@ -1,0 +1,45 @@
+# Builds, tests and prepares releases of spam with the Slopinux SDK that sdk.lock pins.
+#
+#   make             build and audit the programs in build/bin
+#   make check       and run the host tests, the static analysis and a second build
+#   make run-tests   boot it in Slopinux in QEMU (KERNEL=... for another kernel)
+#   make release     write the unsigned release to build/release and try it with throwaway
+#                    keys, also as an update from version 0.0.0; VERSION=X.Y.Z must be the
+#                    version that settings.mk names, which is the default. A library's
+#                    release is its source archive, which must give the same library
+#   make clean       remove build/ and sdk/; needed before another release or SDK
+#
+# The targets are in sdk/component.mk, and what only spam needs is in settings.mk.
+
+COMPONENT := spam
+
+.PHONY: all clean
+all:
+
+# NAME.lock is one line, the SHA-256 and the URL of an archive that holds the directory NAME/:
+# sdk.lock for the SDK, any other for the source of a library. make fetches what is not there
+# and then starts again. tar -m: the times in the archive are 0.
+define FETCH
+	@set -eu; \
+	if [ -e $(@D) ]; then echo "$(@D)/ is older than $<: $(1)" >&2; exit 1; fi; \
+	read -r sum url <$<; file="build/$${url##*/}"; mkdir -p build; \
+	if [ ! -e "$$file" ]; then \
+	    curl --fail --silent --show-error --location --proto '=https' --output "$$file" "$$url"; \
+	fi; \
+	echo "$$sum  $$file" | sha256sum --check --strict --quiet; \
+	tar -xzmf "$$file"
+endef
+
+sdk/component.mk: sdk.lock
+	$(call FETCH,run make clean)
+%/vars.mk %/library.mk: %.lock
+	$(call FETCH,delete it and run make again)
+
+ifneq ($(MAKECMDGOALS),clean)
+include sdk/component.mk
+endif
+
+# Some tests leave directories that rm may not empty.
+clean:
+	[ ! -d build ] || find build -type d ! -perm -u=rwx -exec chmod u+rwx {} \;
+	rm -rf build sdk
