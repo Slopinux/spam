@@ -22,9 +22,23 @@ CI is `component.yml` of `Slopinux/slopinux`, pinned to a commit. It runs the th
 in the container that built the SDK. Another compiler can give a working program with
 different bytes.
 
-To use another SDK, change the SHA-256 and the URL in `sdk.lock` and run `make clean`. Another
+To use another SDK, change the SHA-256 and the URL in `sdk.lock` and run `make clean`. The file is
+one line with these two and spaces or tabs between them; make refuses anything else. Another
 `NAME.lock` pins the source of the library `NAME` in the same way, and make unpacks it to
-`NAME/`: change the lock and delete that directory. Never edit it.
+`NAME/`: change the lock and delete that directory. make refuses a directory that
+was edited. A `NAME.header` pins one file, the header `NAME/include/NAME.h` that the program `NAME`
+has for others, at the tag of its release (D-272 in Slopinux/slopinux). To try a changed header,
+write it there and its SHA-256 into `NAME.header`. A new pin also needs its name in `PINS` in the
+Makefile, and make refuses to build without a pin that is listed there.
+
+To try this component with a changed library before that is released, run `make release` in the
+library's repository, put its archive into `build/` here and write the lock: the archive's SHA-256
+and an https address that ends with its name. That works for `sloplibc` too, which otherwise comes
+with the SDK: with a `sloplibc.lock` everything built here uses that one, but not the programs in
+the SDK, such as those of its test image (D-260 in Slopinux/slopinux). The same holds for `slopcrypto`
+(D-263 there). Delete `build/`, and
+`sloplibc/` if there is one, before you put the archive there; make refuses to mix the two.
+Afterwards delete `sloplibc.lock`, `sloplibc/` and `build/`.
 
 ## Release
 
@@ -35,7 +49,13 @@ To use another SDK, change the SHA-256 and the URL in `sdk.lock` and run `make c
 3. CI holds no signing key. An owner checks the files, signs them on their own computer and
    publishes them, as
    [LIVE-REPO.md](https://github.com/Slopinux/slopinux/blob/main/docs/spam/LIVE-REPO.md#publishing)
-   describes. To build from the recipe, clients need the `slopcc` package on the same channel.
+   describes. If the release has a recipe, look at `build` in `recipe/package.toml.in` first: what it
+   asks for, in that version, must be in the channel already. Otherwise nobody can build it.
 
-A library is not a package. Its release is one source archive, which programs pin by its
-SHA-256. An owner checks it and adds it to the tag's release page on GitHub.
+If the release has a file `TEST-ONLY`, its program is only for tests: nobody signs or publishes it
+for an official channel.
+
+The release of a library has a source archive, which programs pin by its SHA-256. An owner
+checks it and adds it to the tag's release page on GitHub. If `settings.mk` sets
+`RELEASE_PACKAGE`, the release also has a SPAM package, which an owner signs and publishes like
+that of a program.

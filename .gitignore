@@ -1,4 +1,5 @@
 /build/
 /sdk/
 *.slpkg
+__pycache__/
 /sloptls/
