@@ -1882,7 +1882,7 @@ the files are simply root's), and `--user`, `--system`, `--root`, `--profile` an
 had no independent review; do not treat these repositories as secure.
 The project's own live test repository, its client commands, its key location
 (no offline backup has been made) and the package signing-key format are
-described in [LIVE-REPO.md](LIVE-REPO.md).
+described in [LIVE-REPO.md](https://github.com/Slopinux/slopinux/blob/main/docs/spam/LIVE-REPO.md).
 
 **A publisher's walk-through** (one key per role plus a package key, as most
 repositories need):
@@ -3313,7 +3313,7 @@ complete a generation ID after `rollback` or a setting name after `config set`
 (D-137, the agent's choices awaiting the owners). An empty answer means SPAM has nothing to offer there (a
 file, directory, URL or new name); the shell then completes file names. In slopsh,
 Tab on an argument of `spam` asks it when `spam` is the first command on the line
-(see [the slopsh reference](../slopsh/README.md#interactive-editing-and-history)).
+(see [the slopsh reference](https://github.com/Slopinux/slopinux/blob/main/docs/slopsh/README.md#interactive-editing-and-history)).
 
 To add a command to completion, add its line to `COMMANDS` in
 `spam/src/completion.rs` (and an option with a value to `VALUE_OPTIONS`) and a
