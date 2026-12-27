@@ -19,19 +19,21 @@ version-test: $(BUILD)/.audit-spam
 	    exit 1; }
 	@echo "version-test: PASS (spam $(RELEASE_VERSION))"
 
-# A release with another version than the program's must be refused before anything is written.
+# A release with another version than the program's must be refused before anything is written,
+# also if this make got BUILD from the environment: a release is only made in build/.
 version-refusal-test: version-test
 	@set -eu; written() { ls -lR --full-time build/release build/previous 2>&1 || :; }; \
-	before=$$(written); \
+	before=$$(written); unset BUILD; \
+	for directory in "" build/other; do [ -z "$$directory" ] || export BUILD=$$directory; \
 	for args in RELEASE_VERSION=0.0.9 "VERSION=0.0.9 RELEASE_VERSION=0.0.9"; do \
-	    if output=$$(env -u MAKEFLAGS -u MFLAGS $(MAKE_COMMAND) $$args release 2>&1); then \
+	    if output=$$(env -u MAKEFLAGS -u MFLAGS -u BUILD $(MAKE_COMMAND) $$args release 2>&1); then \
 	        echo "version-refusal-test: FAIL: make $$args release passed" >&2; exit 1; \
 	    fi; \
 	    case $$output in *"version-test: FAIL"*) ;; *) \
 	        echo "version-refusal-test: FAIL: make $$args release: $$output" >&2; exit 1 ;; esac; \
 	    [ "$$(written)" = "$$before" ] || { \
 	        echo "version-refusal-test: FAIL: make $$args release wrote something" >&2; exit 1; }; \
-	done; echo "version-refusal-test: PASS"
+	done; done; echo "version-refusal-test: PASS"
 
 # These two bound wall-clock times tightly, so they run alone and after the others.
 CHECK_TARGETS += .WAIT spam-http-run .WAIT spam-https-run .WAIT
