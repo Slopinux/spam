@@ -1,13 +1,21 @@
 # What sdk/component.mk has to know about spam.
 
 # The version of the next release. `spam --version` prints it too, from spam/src/cli.rs: raise
-# both. 0.1.0 was published from Slopinux/slopinux, so the first release here is 0.1.1. There are
+# both; version-test compares them. 0.1.0 was published from Slopinux/slopinux, so the first release here is 0.1.1. There are
 # no RELEASE_SOURCES, because Slopinux has no Rust compiler to build a recipe with (D-167).
-RELEASE_VERSION  := 0.1.0
+RELEASE_VERSION  := 0.1.1
 RELEASE_PROGRAMS := spam
 UBSAN_PROGRAMS   := spam-https-test-ubsan
 
 $(eval $(call BOOT_TEST,spam,tests/spam/boot.sl,spam))
+
+.PHONY: version-test
+CHECK_TARGETS += version-test
+version-test: $(BUILD)/.audit-spam
+	@[ "$$($(BIN)/spam --version)" = "spam $(RELEASE_VERSION)" ] || { \
+	    echo "version-test: FAIL: spam --version is not $(RELEASE_VERSION), the version in settings.mk" >&2; \
+	    exit 1; }
+	@echo "version-test: PASS (spam $(RELEASE_VERSION))"
 
 # These two bound wall-clock times tightly, so they run alone and after the others.
 CHECK_TARGETS += .WAIT spam-http-run .WAIT spam-https-run .WAIT
