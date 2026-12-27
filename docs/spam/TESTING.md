@@ -2053,7 +2053,8 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
 ## What runs where
 
 In this repository `make check` runs all host suites above, `version-test` (`spam --version` is the version
-in `settings.mk`), Clippy for every program, GCC's analyzer for
+in `settings.mk`; `make release` runs it first), `version-refusal-test` (a release with another version is
+refused before anything is written), Clippy for every program, GCC's analyzer for
 `sandbox-probe`, a second build of `spam` and `spam-https-test-ubsan`, and the check that the
 latter has traps and links the UBSan libraries. `spam-http-run` and `spam-https-run` run last
 and alone, as in Slopinux/slopinux. `make run-tests` boots the eight images above and `tests/spam/boot.sl`, which

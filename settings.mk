@@ -1,21 +1,37 @@
 # What sdk/component.mk has to know about spam.
 
 # The version of the next release. `spam --version` prints it too, from spam/src/cli.rs: raise
-# both; version-test compares them. 0.1.0 was published from Slopinux/slopinux, so the first release here is 0.1.1. There are
-# no RELEASE_SOURCES, because Slopinux has no Rust compiler to build a recipe with (D-167).
+# both. version-test compares them, also before a release. 0.1.0 was published from
+# Slopinux/slopinux, so the first release here is 0.1.1. There are no RELEASE_SOURCES, because
+# Slopinux has no Rust compiler to build a recipe with (D-167).
 RELEASE_VERSION  := 0.1.1
 RELEASE_PROGRAMS := spam
 UBSAN_PROGRAMS   := spam-https-test-ubsan
 
 $(eval $(call BOOT_TEST,spam,tests/spam/boot.sl,spam))
 
-.PHONY: version-test
-CHECK_TARGETS += version-test
+.PHONY: version-test version-refusal-test
+CHECK_TARGETS += version-test version-refusal-test
+release: version-test
 version-test: $(BUILD)/.audit-spam
 	@[ "$$($(BIN)/spam --version)" = "spam $(RELEASE_VERSION)" ] || { \
 	    echo "version-test: FAIL: spam --version is not $(RELEASE_VERSION), the version in settings.mk" >&2; \
 	    exit 1; }
 	@echo "version-test: PASS (spam $(RELEASE_VERSION))"
+
+# A release with another version than the program's must be refused before anything is written.
+version-refusal-test: version-test
+	@set -eu; written() { ls -lR --full-time build/release build/previous 2>&1 || :; }; \
+	before=$$(written); \
+	for args in RELEASE_VERSION=0.0.9 "VERSION=0.0.9 RELEASE_VERSION=0.0.9"; do \
+	    if output=$$(env -u MAKEFLAGS -u MFLAGS $(MAKE_COMMAND) $$args release 2>&1); then \
+	        echo "version-refusal-test: FAIL: make $$args release passed" >&2; exit 1; \
+	    fi; \
+	    case $$output in *"version-test: FAIL"*) ;; *) \
+	        echo "version-refusal-test: FAIL: make $$args release: $$output" >&2; exit 1 ;; esac; \
+	    [ "$$(written)" = "$$before" ] || { \
+	        echo "version-refusal-test: FAIL: make $$args release wrote something" >&2; exit 1; }; \
+	done; echo "version-refusal-test: PASS"
 
 # These two bound wall-clock times tightly, so they run alone and after the others.
 CHECK_TARGETS += .WAIT spam-http-run .WAIT spam-https-run .WAIT
