@@ -1,7 +1,7 @@
 # spam tests
 
-Shared rules, deadlines and quality gates: [TESTING.md](../TESTING.md). Statements that cite
-STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](../STATUS-ARCHIVE.md).
+Shared rules, deadlines and quality gates: [TESTING.md](https://github.com/Slopinux/slopinux/blob/main/docs/TESTING.md). Statements that cite
+STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://github.com/Slopinux/slopinux/blob/main/docs/STATUS-ARCHIVE.md).
 
 - `make spam-unit-run` (part of `make check`) — Stage 8 #3 (D-067): 578 hand-made
   checks of SPAM's JSON, TOML-subset, version and constraint parsers: valid documents
@@ -2050,30 +2050,31 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](../STATUS
   package its repository removed; `spam-unit` checks that completion offers
   `build --profile` only after `--install`.
 
-## In spam's own repository
+## What runs where
 
-`make check` there runs all host suites above, Clippy for every program, GCC's analyzer for
+In this repository `make check` runs all host suites above, `version-test` (`spam --version` is the version
+in `settings.mk`; `make release` runs it first), `version-refusal-test` (a release with another version is
+refused before anything is written), Clippy for every program, GCC's analyzer for
 `sandbox-probe`, a second build of `spam` and `spam-https-test-ubsan`, and the check that the
 latter has traps and links the UBSan libraries. `spam-http-run` and `spam-https-run` run last
-and alone, as here. `make run-tests` boots the eight images above and `tests/spam/boot.sl`, which
+and alone, as in Slopinux/slopinux. `make run-tests` boots the eight images above and `tests/spam/boot.sl`, which
 makes keys and a repository and uses the system scope as root in the SDK's test image. The images
-take `slopsh`, `slopbox` and `slopnet` from that image, `slophello` is built there from a copy of
-its source, and the network modules come from `KERNEL` (D-254).
+take `slopsh`, `slopbox` and `slopnet` from that image, `slophello` is built from a copy of its source, and the network modules come from `KERNEL` (D-254).
 
-`httpfixture-test` scans the Python tests of the repository it runs in, so there it scans
+`httpfixture-test` scans the Python tests of the repository it runs in, so here it scans
 only those of `spam`.
 
-Here, `make split-test-spam` writes that repository, runs quick suites and `make release` there,
-and `make run-test-sdk` boots `boot.sl`.
+In Slopinux/slopinux `make split-test-spam` writes this repository from the copy there and runs quick suites
+and `make release` in it, and `make run-test-sdk` boots `boot.sl`.
 
 ## Suites that stay in Slopinux/slopinux
 
-They need other components or whole images. After the move they run with the pinned `spam`
-package.
+They need other components or whole images. They take the copy of the files there until it is removed,
+and then the pinned `spam` package.
 
 | Suite | Needs |
 |---|---|
-| `run-test-slopcc-package` (`tests/spam/slopcc-package.rs`) | the packages of `slopcc` that this repository builds, and the source of `spam`'s library: [what to change first](../DECENTRALIZATION.md#moving-a-component) |
+| `run-test-slopcc-package` (`tests/spam/slopcc-package.rs`) | the packages of `slopcc`, and the source of `spam`'s library: [what to change first](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md#moving-a-component) |
 | `slopsh-test`, `slopsh-test-ubsan` and their `slopcc` builds (`slopsh-spam-path-test.py`) | `slopsh` |
 | `run-test-stage6-packages`, `stage6-packages-test`, `locked-image-test`, the Stage 10 suites | the base packages and images |
 | `release-test`, `sdk-test`, `run-test-sdk`, `split-test` | the SDK |

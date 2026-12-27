@@ -1,7 +1,7 @@
 # spam status
 
 Only verified facts, current state only: replace outdated text, do not add a log
-(AGENTS.md §2). Older evidence: [STATUS-ARCHIVE.md](../STATUS-ARCHIVE.md).
+(AGENTS.md §2). Older evidence: [STATUS-ARCHIVE.md](https://github.com/Slopinux/slopinux/blob/main/docs/STATUS-ARCHIVE.md).
 
 ## In progress
 
@@ -143,9 +143,10 @@ Only verified facts, current state only: replace outdated text, do not add a log
 Stage 8 items #1 to #13 and the recipe work (#426 to #439) are merged. Start with
 [HANDOFF.md](HANDOFF.md) and [README.md](README.md).
 
-1. Move to its own repository, directly after `sloptls`
-   ([the steps](../DECENTRALIZATION.md#moving-a-component), D-254). Before the source is removed
-   here, the build needs a pinned `spam` and `run-test-slopcc-package` must not link its library.
+1. The first release from this repository, 0.1.1: an owner sets the tag, signs the package and publishes it.
+   0.1.0 was made in Slopinux/slopinux. That repository still has a copy of these files. Before they are
+   removed there, its build needs a pinned `spam`, and `run-test-slopcc-package` must not link its library
+   ([the steps](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md#moving-a-component), D-254).
 2. Questions recorded as waiting for the owners. Check the decision first, since some may
    have been answered there: D-093 (confirm the relayed answers), D-114 round 4 (a)–(j),
    D-116 (removing a given-up release's versioned files), D-118 (170, 171, 175, 192),
