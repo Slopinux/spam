@@ -171,6 +171,8 @@ struct Line<'a> {
     source: bool,
     binary: bool,
     local: bool,
+    /// `--locked-from`: given once, and not with `--build` (spam-003).
+    listed: bool,
     root: Option<&'a str>,
     sysroot: Option<&'a str>,
     profile: Option<&'a str>,
@@ -209,6 +211,7 @@ fn walk<'a>(words: &[&'a str]) -> Line<'a> {
         } else if VALUE_OPTIONS.contains(&word) {
             line.value_of = Some(word);
             line.local |= matches!(word, "--key" | "--with");
+            line.listed |= word == "--locked-from";
         } else if word == "--build" {
             line.source = true;
         } else if word == "--binary" {
@@ -288,8 +291,9 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
                 // The parser refuses `build --profile` without `--install`.
                 .filter(|o| !(c.words == "build" && **o == "--profile" && !line.install))
                 .filter(|o| !(installs(c) && line.binary && matches!(**o, "--with" | "--key")))
+                .filter(|o| !(line.listed && **o == "--locked-from"))
                 .chain(["--binary", "--build"].iter()
-                    .filter(|o| **o == "--binary" || c.words == "install" && line.sysroot.is_none())
+                    .filter(|o| **o == "--binary" || c.words == "install" && line.sysroot.is_none() && !line.listed)
                     .filter(|_| installs(c) && !line.binary && !line.local
                     && !line.positional.get(if c.words == "install" { 1 } else { 2 }).is_some_and(|p| p.contains('/') || p.ends_with(".slpkg"))))
                 .map(|s| s.to_string())
