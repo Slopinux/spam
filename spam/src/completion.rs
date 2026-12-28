@@ -82,6 +82,8 @@ use Names::{Installed, Nothing, Profiles, Repositories};
 /// Every command of `spam`, in the order `spam completion` offers them.
 pub const COMMANDS: &[Command] = &[
     command("install", TARGET, &["--profile", "--dry-run", "--key", "--with", "--with-optional"], Nothing),
+    // `--sysroot DIR install REQUEST` (spam-002): DIR is a directory.
+    command("bootstrap", &["--system", "--json", "--verbose"], &["--profile", "--dry-run", "--key", "--with", "--with-optional"], Nothing),
     command("remove", STATE, PD, Installed),
     command("autoremove", STATE, PD, Nothing),
     command("list", TARGET, &["--profile", "--explicit", "--dependencies"], Installed),
@@ -178,6 +180,16 @@ impl Line<'_> {
     fn allows(&self, c: &Command) -> bool {
         self.sysroot.is_none() || c.common.contains(&"--sysroot")
     }
+    /// The other system's root that the words name: `--sysroot DIR` or the DIR
+    /// of `bootstrap DIR` (spam-002). Err when `bootstrap` has no DIR yet, or
+    /// both name one: then no system's names fit.
+    fn place(&self) -> Result<Option<&str>, ()> {
+        match (self.positional.first(), self.positional.get(1), self.sysroot) {
+            (Some(&"bootstrap"), Some(dir), None) => Ok(Some(dir)),
+            (Some(&"bootstrap"), _, _) => Err(()),
+            (_, _, given) => Ok(given),
+        }
+    }
 }
 
 fn walk<'a>(words: &[&'a str]) -> Line<'a> {
@@ -225,6 +237,11 @@ fn find(positional: &[&str]) -> Option<(&'static Command, usize)> {
     COMMANDS.iter().find(|c| c.words == first).map(|c| (c, 1))
 }
 
+/// Whether `c` takes an install's request and options.
+fn installs(c: &Command) -> bool {
+    matches!(c.words, "install" | "bootstrap")
+}
+
 /// Whether `first` has subcommands (`repo`, `profile`, `key`, …; `config` is
 /// also a command of its own).
 fn group(first: &str) -> bool {
@@ -245,16 +262,17 @@ fn subcommands<'a>(line: &'a Line, first: &'a str) -> impl Iterator<Item = Strin
 /// `names` reads the local state's names of one kind.
 pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) -> Vec<String>) -> Vec<String> {
     let line = walk(before);
+    let place = line.place();
     let scope = Scope {
         user: line.user,
         system: line.system,
         root: line.root.map(str::to_string),
-        sysroot: line.sysroot.map(str::to_string),
+        sysroot: place.unwrap_or(None).map(str::to_string),
         profile: line.profile.map(str::to_string),
     };
     let found = find(&line.positional).filter(|(c, _)| line.allows(c));
     let mut out: Vec<String> = match line.value_of {
-        Some("--profile") => names(Names::Profiles, &scope),
+        Some("--profile") if place.is_ok() => names(Names::Profiles, &scope),
         Some(_) => Vec::new(),
         None if current.starts_with('-') && !line.dashdash => match (found, line.positional.is_empty()) {
             (_, true) => FIRST.iter().map(|s| s.to_string()).collect(),
@@ -269,9 +287,11 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
                 .chain(c.options)
                 // The parser refuses `build --profile` without `--install`.
                 .filter(|o| !(c.words == "build" && **o == "--profile" && !line.install))
-                .filter(|o| !(c.words == "install" && line.binary && matches!(**o, "--with" | "--key")))
-                .chain(["--binary", "--build"].iter().filter(|o| !(line.sysroot.is_some() && **o == "--build")).filter(|_| c.words == "install" && !line.binary && !line.local
-                    && !line.positional.get(1).is_some_and(|p| p.contains('/') || p.ends_with(".slpkg"))))
+                .filter(|o| !(installs(c) && line.binary && matches!(**o, "--with" | "--key")))
+                .chain(["--binary", "--build"].iter()
+                    .filter(|o| **o == "--binary" || c.words == "install" && line.sysroot.is_none())
+                    .filter(|_| installs(c) && !line.binary && !line.local
+                    && !line.positional.get(if c.words == "install" { 1 } else { 2 }).is_some_and(|p| p.contains('/') || p.ends_with(".slpkg"))))
                 .map(|s| s.to_string())
                 .collect(),
             (None, false) => Vec::new(),

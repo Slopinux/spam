@@ -57,7 +57,7 @@ pub fn run(c: &mut Checks, digest: &str) -> Result<()> {
     spam(c, None, &["install", "hello@1", "--sysroot", NEW, "--dry-run"], 0, "sysroot: a dry run");
     c.check(kind("/new/var/lib/spam/profiles").is_none(), "sysroot: the dry run made no profile");
     spam(c, None, &["install", "--system", "--sysroot", NEW, "hello@1"], 0, "sysroot: install with a dependency");
-    spam(c, None, &["--sysroot", NEW, "install", "hello@1"], 0, "sysroot: the same install again");
+    spam(c, None, &["bootstrap", NEW, "hello@1"], 0, "sysroot: the same install again, as bootstrap");
     spam(c, None, &["--sysroot", NEW, "verify", "hello"], 0, "sysroot: verify");
     spam(c, None, &["--sysroot", NEW, "check"], 0, "sysroot: check");
     spam(c, None, &["--sysroot", NEW, "lock", "--dry-run"], 0, "sysroot: lock --dry-run");

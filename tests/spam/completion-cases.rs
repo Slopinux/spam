@@ -29,6 +29,7 @@ fn sample(words: &str) -> Option<Vec<&'static str>> {
     let date_targets = "targets=2030-01-01T00:00:00Z";
     Some(match words {
         "install" => vec!["install", "./a.slpkg", "--key", "/k"],
+        "bootstrap" => vec!["bootstrap", "/mnt", "./a.slpkg", "--key", "/k"],
         "remove" | "info" | "fetch-recipe" | "files" | "verify" | "mark-explicit" | "mark-dependency" | "protect"
         | "unprotect" | "deps" | "rdeps" | "graph" | "versions" | "current" | "pin" | "unpin" => {
             vec![static_word(words), "pkg"]
@@ -346,6 +347,36 @@ fn positions(c: &mut Checks) {
         }
     }
     c.check(offered(&["install", "--system"], "--sy") == list(&["--sysroot", "--system"]), "completion: --sysroot with --system");
+    // `bootstrap DIR REQUEST` (spam-002) offers the same, without a second target.
+    c.check(offered(&["bootstrap"], "") == list(&[]), "completion: bootstrap DIR is a directory");
+    c.check(offered(&["bootstrap", "/mnt"], "") == list(&[]), "completion: bootstrap REQUEST as install's");
+    c.check(
+        offered(&["bootstrap", "/mnt"], "--") == list(&[
+            "--binary", "--dry-run", "--json", "--key", "--profile", "--system", "--verbose", "--with", "--with-optional",
+        ]),
+        "completion: bootstrap options",
+    );
+    c.check(offered(&["bootstrap", "/mnt", "./x"], "--b") == list(&[]), "completion: bootstrap of an archive has no --binary");
+    c.check(offered(&["bootstrap", "/mnt", "--binary"], "--w") == list(&["--with-optional"]), "completion: bootstrap --binary");
+    // The profiles are those of the system at DIR, never of the running one.
+    for before in [
+        &["bootstrap", "/mnt", "--profile"][..],
+        &["bootstrap", "/mnt", "hello", "--profile"],
+        &["bootstrap", "--dry-run", "--", "/mnt"],
+        &["--sysroot", "/mnt", "install", "--profile"],
+    ] {
+        let want: &[&str] = if before.contains(&"--") { &[] } else { &["default", "scope-d-mnt-none", "work"] };
+        c.check(offered(before, "") == list(want), &format!("completion: profiles of the system at DIR: {:?}", before));
+    }
+    c.check(offered(&["bootstrap", "--system", "/mnt", "--profile"], "scope") == list(&["scope-s-mnt-none"]), "completion: bootstrap --system");
+    for before in [
+        &["bootstrap", "--profile"][..],
+        &["--sysroot", "/mnt", "bootstrap", "--profile"],
+        &["--sysroot", "/mnt", "bootstrap", "/mnt", "--profile"],
+        &["bootstrap", "/mnt", "--sysroot", "/srv", "--profile"],
+    ] {
+        c.check(offered(before, "").is_empty(), &format!("completion: no profiles without one DIR: {:?}", before));
+    }
     c.check(offered(&["repo", "sign", "/d"], "--r") == list(&["--root-sha256"]), "completion: publisher options");
     c.check(offered(&["repo", "sign"], "--u") == list(&[]), "completion: no scope options for publishers");
     c.check(offered(&["repo"], "--") == list(&[]), "completion: no options before the subcommand");

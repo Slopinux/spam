@@ -2058,7 +2058,7 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
 - `make spam-sysroot-run` (part of `make check`) runs `scripts/tests/spam-sysroot-test.py`. `spam` is
   root of a small live system in `build/`, entered with `chroot` in a private user namespace. Where
   a user may not make one, as in the component CI's container, it is a named SKIP. It checks:
-  - the same 17 requests in three spellings, and inside a target by the target's own `spam`: the
+  - the same 17 requests in four spellings, and inside a target by the target's own `spam`: the
     answers, exit statuses and every file, link and mode are equal, on empty and filled targets;
   - no file or link names the mount path;
   - every accepted command, named profiles, the target's own lock, no configuration file;

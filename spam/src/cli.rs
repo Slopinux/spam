@@ -64,6 +64,7 @@ Each profile has STATE/profiles/NAME/current/tree/ and current/aliases/NAME@VERS
 --sysroot DIR (root only) selects the system scope of another system whose root is mounted at
 DIR, for example a new disk: its state is DIR/var/lib/spam and works once DIR is /. For install,
 import, list, verify, check, lock --dry-run, update and repo add, remove, list and update.
+bootstrap DIR REQUEST is another spelling of --sysroot DIR install REQUEST.
 Local candidates: --with FILE.slpkg (repeatable); --with-optional enables optional dependencies.
 Dependency commands: deps NAME[@VERSION], rdeps NAME[@VERSION], graph NAME[@VERSION], autoremove.
 Install mode: install --binary NAME[@VERSION] or install --build NAME[@VERSION] --sign-key FILE [build options].
@@ -170,6 +171,8 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         forget: false,
         fix: false,
     };
+    // The DIR of `bootstrap DIR REQUEST`.
+    let mut place: Option<String> = None;
     let mut positional = false;
     while let Some(raw) = args.next() {
         if raw.len() > 4095 {
@@ -291,6 +294,8 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
             }
         } else if o.command.is_empty() {
             o.command = text.to_string();
+        } else if o.command == "bootstrap" && place.is_none() {
+            place = Some(text.to_string());
         } else if matches!(o.command.as_str(), "profile" | "repo" | "transaction" | "env" | "cache" | "config")
             && o.sub.is_none()
         {
@@ -306,6 +311,15 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         } else {
             return Err("too many arguments".to_string());
         }
+    }
+    // `bootstrap DIR REQUEST` is `--sysroot DIR install REQUEST` (spam-002): from
+    // here on there is only the install.
+    if o.command == "bootstrap" {
+        let dir = place.ok_or("bootstrap needs DIR REQUEST: another system's root and what to install there, as for install")?;
+        if o.sysroot.replace(dir).is_some() {
+            return Err("bootstrap DIR already names the system's root: --sysroot does not apply".to_string());
+        }
+        o.command = "install".to_string();
     }
     // Some(true): argument required, Some(false): none, None: optional.
     let wants = match o.command.as_str() {

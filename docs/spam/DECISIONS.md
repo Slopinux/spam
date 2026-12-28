@@ -6635,3 +6635,13 @@ raised, its exit status and its class are unchanged. Host case
   running system; the target's own file is not used either, since it may not exist yet.
 - **Tests:** `spam-sysroot-run` compares each target with one that SPAM filled from the inside;
   `run-test-spam-repo` uses real mounts.
+
+## spam-002 — `spam bootstrap DIR REQUEST` is a spelling of `install`
+
+- **Date:** 2026-12-28 · **Status:** implemented (Slopinux/slopinux#580, second step).
+- **Decision:** the owners asked in #580 for `spam bootstrap` as an alias. The parser turns it into
+  `--sysroot DIR install REQUEST` before any rule is applied, so there is one request, one set of
+  rules and one transaction, and the command can never differ from `install`. Output and `--verbose`
+  say `install`.
+- **Not included:** a list of packages, a default base package, repository setup and disk work. A base
+  system is an ordinary metapackage, and `spam import` installs a list.
