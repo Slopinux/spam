@@ -276,8 +276,6 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
                 .chain(c.options)
                 // The parser refuses `build --profile` without `--install`.
                 .filter(|o| !(c.words == "build" && **o == "--profile" && !line.install))
-                // `--sysroot` is the target; the parser refuses a second one.
-                .filter(|o| !(line.sysroot.is_some() && matches!(**o, "--user" | "--root")))
                 .filter(|o| !(installs(c) && line.binary && matches!(**o, "--with" | "--key")))
                 .chain(["--binary", "--build"].iter()
                     .filter(|o| **o == "--binary" || c.words == "install" && line.sysroot.is_none())
@@ -313,6 +311,10 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
             _ => Vec::new(),
         },
     };
+    // The parser refuses a second target beside `--sysroot`, in either order.
+    let target = line.sysroot.is_some();
+    let other = target || line.user || line.root.is_some();
+    out.retain(|w| !(target && matches!(w.as_str(), "--user" | "--root") || other && w == "--sysroot"));
     out.retain(|w| w.starts_with(current) && offerable(w));
     out.sort();
     out.dedup();
