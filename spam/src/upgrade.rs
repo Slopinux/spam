@@ -602,7 +602,8 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
     let mut steps = Vec::new();
     let installed_metadata: Vec<_> = installed.iter().map(|c| c.metadata.clone()).collect();
     let mut considered = installed.len();
-    let mut withheld = Vec::new();
+    let mut unlisted = install::LeftOut::default();
+    let allowed = |entry: &crate::repo_metadata::Target| locked.as_ref().is_none_or(|l| install::offered(l, entry));
     for row in &roots {
         let old = installed
             .iter()
@@ -618,7 +619,7 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
         let with_optional = installed[old].record.with_optional;
         let mut pool = Vec::new();
         for offer in &offers {
-            if offer.target.version == version && locked.as_ref().is_none_or(|l| install::offered(l, offer.target)) {
+            if offer.target.version == version && allowed(offer.target) {
                 pool.push(install::placeholder(&loaded, offer.repository, offer.target, with_optional)?);
             }
         }
@@ -646,9 +647,11 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
             &installed_metadata,
             false,
             considered,
+            &allowed,
         )
         .map_err(stop)?;
         claimed.extend(found.claimed);
+        unlisted.add(found.withheld, false);
         for offer in &found.offers {
             let known = |c: &Candidate| {
                 c.record.name == offer.target.name
@@ -656,10 +659,6 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
                     && c.record.archive == database::hex(&offer.target.sha256)
             };
             if supplied.iter().any(known) || picked.iter().any(|(c, _)| known(c)) {
-                continue;
-            }
-            if locked.as_ref().is_some_and(|l| !install::offered(l, offer.target)) {
-                install::withhold(&mut withheld, &loaded, offer.repository, offer.target, false);
                 continue;
             }
             considered += 1;
@@ -695,8 +694,8 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
         install::outside_lock(
             limit(e),
             &metadata,
-            &withheld,
-            |all| install::solve_each(all, &order, &keep, &claimed),
+            &unlisted,
+            |all, claimed| install::solve_each(all, &order, &keep, claimed),
             &crate::lockfile::left_out(Some(&lock_path), None),
         )
     })?;

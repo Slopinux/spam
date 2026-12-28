@@ -3153,6 +3153,8 @@ spam bootstrap /mnt slopbase --locked-from /media/base.lock.json
 ```
 
 - Repository versions that FILE does not list are not considered, and a local archive must be listed.
+  What an unlisted version needs is not looked up either, so a newer version in the repository cannot
+  stop an install that does not use it.
 - The whole planned profile must be exactly what FILE lists: the same names, versions and archives,
   with nothing missing and nothing more. Packages that are installed already count too.
 - Otherwise the install is refused with the code `locked` before anything is downloaded or written. A

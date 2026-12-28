@@ -86,6 +86,18 @@ pub struct Found<'a> {
     /// Names whose entries are all pre-releases, none of which a requirement
     /// allowed: their versions as listed (for a build's refusal message).
     pub prereleases: BTreeMap<String, Vec<String>>,
+    /// Entries that only a lock keeps from being offers.
+    pub withheld: Withheld<'a>,
+}
+
+/// What a discovery without the lock would find beyond `Found::offers`: the
+/// entries that the lock refuses, and whatever only they need. No plan may use
+/// it; it tells whether the lock is why a plan failed (`install::outside_lock`).
+#[derive(Default)]
+pub struct Withheld<'a> {
+    pub offers: Vec<Offer<'a>>,
+    /// `Found::claimed` with the names of these entries.
+    pub claimed: BTreeSet<String>,
 }
 
 /// The entries of the requested `name` that the install may choose from (D-091
@@ -113,6 +125,11 @@ pub fn requested<'a>(sources: &[Source<'a>], name: &str, architecture: &str) -> 
 /// requirement admits) never blocks the install with its own dependencies.
 /// `considered` (installed versions plus the requested name's entries) and the
 /// offers together are at most `MAX_CANDIDATES`.
+///
+/// `allowed` is the lock's rule (D-135, spam-003). The repository that decides a
+/// name is chosen without it. An entry that it refuses is no offer and its
+/// requirements are not looked up here, so nothing that it needs can stop or
+/// limit the discovery.
 pub fn discover<'a>(
     sources: &[Source<'a>],
     root: &Package,
@@ -120,12 +137,13 @@ pub fn discover<'a>(
     installed: &[Package],
     optional: bool,
     considered: usize,
+    allowed: &dyn Fn(&Target) -> bool,
 ) -> core::result::Result<Found<'a>, Stop> {
     let mut queue: Vec<Requirement> = root.runtime.clone();
     if optional || root.with_optional {
         queue.extend(root.optional.iter().cloned());
     }
-    let start = Start { root: Some((&root.name, root.version.as_str())), skip: None, queue, installed, optional, considered };
+    let start = Start { root: Some((&root.name, root.version.as_str())), skip: None, queue, installed, optional, considered, allowed };
     follow(sources, architecture, start)
 }
 
@@ -142,7 +160,7 @@ pub fn discover_build<'a>(
     architecture: &str,
     own: &str,
 ) -> core::result::Result<Found<'a>, Stop> {
-    let start = Start { root: None, skip: Some(own), queue: wants.to_vec(), installed: &[], optional: false, considered: 0 };
+    let start = Start { root: None, skip: Some(own), queue: wants.to_vec(), installed: &[], optional: false, considered: 0, allowed: &|_| true };
     let mut found = follow(sources, architecture, start)?;
     // The package being built is never looked up, but its name is claimed: only a
     // package of that name may meet a requirement of it, never another package's
@@ -160,10 +178,11 @@ struct Start<'p> {
     installed: &'p [Package],
     optional: bool,
     considered: usize,
+    allowed: &'p dyn Fn(&Target) -> bool,
 }
 
 fn follow<'a>(sources: &[Source<'a>], architecture: &str, start: Start) -> core::result::Result<Found<'a>, Stop> {
-    let Start { root, skip, mut queue, installed, optional, considered } = start;
+    let Start { root, skip, mut queue, installed, optional, considered, allowed } = start;
     let mut claimed: BTreeSet<String> = BTreeSet::new();
     let mut offers: Vec<Offer<'a>> = Vec::new();
     let mut lists: BTreeMap<String, Vec<Offer<'a>>> = BTreeMap::new();
@@ -186,31 +205,49 @@ fn follow<'a>(sources: &[Source<'a>], architecture: &str, start: Start) -> core:
         followed.insert((name.to_string(), version.to_string()));
         lookup(name, &mut claimed)?;
     }
+    // The entries that `req` admits and that were not met before.
+    let mut admitted = |req: &Requirement, claimed: &mut BTreeSet<String>| -> core::result::Result<Vec<Offer<'a>>, Stop> {
+        let mut out = Vec::new();
+        if skip == Some(req.name.as_str()) || installed.iter().any(|p| p.name == req.name && req.constraint.matches(&p.version)) {
+            return Ok(out);
+        }
+        for offer in lookup(&req.name, claimed)? {
+            let version = Version::parse(&offer.target.version).map_err(|_| Stop::Requirement(offer.target.version.clone()))?;
+            if req.constraint.matches(&version) && followed.insert((offer.target.name.clone(), version.as_str().to_string())) {
+                out.push(offer);
+            }
+        }
+        Ok(out)
+    };
+    let wants = |offer: &Offer<'a>| -> core::result::Result<Vec<Requirement>, Stop> {
+        let target = offer.target;
+        let texts = target.runtime.iter().chain(target.optional.iter().filter(|_| optional));
+        texts.map(|text| Requirement::parse(text).map_err(|_| Stop::Requirement(text.clone()))).collect()
+    };
+    let mut refused: Vec<Offer<'a>> = Vec::new();
     let mut next = 0;
     while let Some(req) = queue.get(next).cloned() {
         next += 1;
-        if skip == Some(req.name.as_str()) || installed.iter().any(|p| p.name == req.name && req.constraint.matches(&p.version)) {
-            continue;
-        }
-        for offer in lookup(&req.name, &mut claimed)? {
-            let version = Version::parse(&offer.target.version).map_err(|_| Stop::Requirement(offer.target.version.clone()))?;
-            if !req.constraint.matches(&version)
-                || !followed.insert((offer.target.name.clone(), version.as_str().to_string()))
-            {
+        for offer in admitted(&req, &mut claimed)? {
+            if !allowed(offer.target) {
+                refused.push(offer);
                 continue;
             }
             if offers.len() + considered >= MAX_CANDIDATES {
                 return Err(Stop::Limit);
             }
-            let wants = offer
-                .target
-                .runtime
-                .iter()
-                .chain(offer.target.optional.iter().filter(|_| optional));
-            for text in wants {
-                queue.push(Requirement::parse(text).map_err(|_| Stop::Requirement(text.clone()))?);
-            }
+            queue.extend(wants(&offer)?);
             offers.push(offer);
+        }
+    }
+    // The offers are complete. Now what the lock keeps out, only for the message
+    // of a plan that fails: a name that cannot be looked up counts as not there.
+    let mut withheld = Withheld { offers: refused, claimed: claimed.clone() };
+    let mut next = 0;
+    while let Some(offer) = withheld.offers.get(next).filter(|_| next < MAX_CANDIDATES).cloned() {
+        next += 1;
+        for req in wants(&offer).unwrap_or_default() {
+            withheld.offers.extend(admitted(&req, &mut withheld.claimed).unwrap_or_default());
         }
     }
     let mut prereleases = BTreeMap::new();
@@ -221,7 +258,7 @@ fn follow<'a>(sources: &[Source<'a>], architecture: &str, start: Start) -> core:
             prereleases.insert(name.clone(), list.iter().map(|o| o.target.version.clone()).collect());
         }
     }
-    Ok(Found { offers, claimed, prereleases })
+    Ok(Found { offers, claimed, prereleases, withheld })
 }
 
 /// The CLI error for a discovery stop.

@@ -246,7 +246,7 @@ impl Prepared {
                 }
             }
         }
-        let mut withheld: Vec<Package> = Vec::new();
+        let mut unlisted = LeftOut::default();
         // NAME from repositories: the requested name's entries are selected and
         // one version is chosen first (with the installed ones); discovery then
         // follows only what that version can need (maintainer finding P2).
@@ -298,14 +298,12 @@ impl Prepared {
                         &metadata,
                         optional,
                         considered,
+                        &allowed,
                     )
                     .map_err(stop)?;
                     claimed = found.claimed;
+                    unlisted.add(found.withheld, optional);
                     for offer in &found.offers {
-                        if !allowed(offer.target) {
-                            withhold(&mut withheld, &loaded, offer.repository, offer.target, optional);
-                            continue;
-                        }
                         supplied.push(placeholder(&loaded, offer.repository, offer.target, optional)?);
                     }
                     chosen = Some(picked);
@@ -356,8 +354,8 @@ impl Prepared {
             outside_lock(
                 e,
                 &metadata,
-                &withheld,
-                |all| resolver::solve_claimed(all, root_index, &keep, &claimed),
+                &unlisted,
+                |all, claimed| resolver::solve_claimed(all, root_index, &keep, claimed),
                 &lockfile::left_out(
                     rules.iter().find(|r| !r.given).map(|r| r.path.as_str()),
                     rules.iter().find(|r| r.given).map(|r| r.path.as_str()),
@@ -505,15 +503,25 @@ fn locked_archive(lock: &crate::lockfile::Lock, installed: &[Candidate], r: &Rec
 pub(crate) fn offered(lock: &crate::lockfile::Lock, entry: &crate::repo_metadata::Target) -> bool {
     lock.allows(&entry.name, &entry.version, &database::hex(&entry.sha256))
 }
-/// Keep the resolver metadata of a repository entry the lock left out (D-135),
-/// once per name and version, for `outside_lock`. An entry whose metadata
-/// cannot be read is not kept (the first error then stands).
-pub(crate) fn withhold(withheld: &mut Vec<Package>, loaded: &Loaded, position: usize, entry: &crate::repo_metadata::Target, optional: bool) {
-    if withheld.iter().any(|p| p.name == entry.name && p.version.as_str() == entry.version) {
-        return;
-    }
-    if let Ok(c) = placeholder(loaded, position, entry, optional) {
-        withheld.push(c.metadata);
+/// The resolver metadata of the repository entries that the lock left out of a
+/// plan (D-135), and the names claimed with them, for `outside_lock`.
+#[derive(Default)]
+pub(crate) struct LeftOut {
+    packages: Vec<Package>,
+    claimed: alloc::collections::BTreeSet<String>,
+}
+impl LeftOut {
+    /// Add what one discovery found, each name and version once. An entry whose
+    /// metadata cannot be read is not kept (the first error then stands).
+    pub(crate) fn add(&mut self, found: repo_install::Withheld, optional: bool) {
+        self.claimed.extend(found.claimed);
+        for offer in found.offers {
+            if let Ok(p) = repo_install::package(offer.target, optional) {
+                if !self.packages.iter().any(|known| known.same_identity(&p)) {
+                    self.packages.push(p);
+                }
+            }
+        }
     }
 }
 /// Solve `roots` one at a time, each solve keeping everything selected so far
@@ -531,25 +539,26 @@ pub(crate) fn solve_each(
     Ok(selected)
 }
 /// A resolver failure `e` after the lock left out the repository entries
-/// `withheld` (D-135). It is the lock's refusal (`locked`) only when the lock
+/// `unlisted` (D-135). It is the lock's refusal (`locked`) only when the lock
 /// is what forbids the request: `retry`, the same solve over `metadata` with
-/// `withheld` appended, succeeds (review P3-2). When that solve fails too, its
+/// `unlisted` appended, succeeds (review P3-2). When that solve fails too, its
 /// own error is returned: it is what fails also without the lock. A retry that
 /// stops for another reason (a limit) keeps `e`. `left_out` is
 /// `lockfile::left_out`'s text.
 pub(crate) fn outside_lock(
     e: Error,
     metadata: &[Package],
-    withheld: &[Package],
-    retry: impl FnOnce(&[Package]) -> Result<Vec<usize>>,
+    unlisted: &LeftOut,
+    retry: impl FnOnce(&[Package], &alloc::collections::BTreeSet<String>) -> Result<Vec<usize>>,
     left_out: &str,
 ) -> Error {
-    if withheld.is_empty() || !matches!(e, Error::Dependency(_) | Error::Missing(_)) {
+    if unlisted.packages.is_empty() || !matches!(e, Error::Dependency(_) | Error::Missing(_)) {
         return e;
     }
     let mut all = metadata.to_vec();
-    all.extend(withheld.iter().cloned());
-    match (retry(&all), e) {
+    // A package may be a candidate for one root and be left out behind another.
+    all.extend(unlisted.packages.iter().filter(|p| !metadata.iter().any(|m| m.same_identity(p))).cloned());
+    match (retry(&all, &unlisted.claimed), e) {
         (Ok(_), Error::Dependency(why) | Error::Missing(why)) => repos::error(
             "locked",
             format!("{}; {}", why, left_out),

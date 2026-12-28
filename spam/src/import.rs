@@ -148,11 +148,13 @@ pub fn plan(target: &Target, wanted: &[Line], dry: bool, downloads: Downloads) -
     }
     let mut claimed: BTreeSet<String> = BTreeSet::new();
     let mut supplied: Vec<Candidate> = Vec::new();
-    let mut withheld = Vec::new();
+    let mut unlisted = install::LeftOut::default();
+    let allowed = |entry: &crate::repo_metadata::Target| locked.as_ref().is_none_or(|l| install::offered(l, entry));
     for root in &roots {
-        let found = repo_install::discover(&sources, &root.metadata, repos::ARCHITECTURE, &[], false, considered)
+        let found = repo_install::discover(&sources, &root.metadata, repos::ARCHITECTURE, &[], false, considered, &allowed)
             .map_err(stop)?;
         claimed.extend(found.claimed);
+        unlisted.add(found.withheld, false);
         for offer in &found.offers {
             let known = |c: &Candidate| {
                 c.record.name == offer.target.name
@@ -160,10 +162,6 @@ pub fn plan(target: &Target, wanted: &[Line], dry: bool, downloads: Downloads) -
                     && c.record.archive == database::hex(&offer.target.sha256)
             };
             if supplied.iter().any(known) || roots.iter().any(known) {
-                continue;
-            }
-            if locked.as_ref().is_some_and(|l| !install::offered(l, offer.target)) {
-                install::withhold(&mut withheld, &loaded, offer.repository, offer.target, false);
                 continue;
             }
             considered += 1;
@@ -188,8 +186,8 @@ pub fn plan(target: &Target, wanted: &[Line], dry: bool, downloads: Downloads) -
         install::outside_lock(
             limit(e),
             &metadata,
-            &withheld,
-            |all| install::solve_each(all, &order, &[], &claimed),
+            &unlisted,
+            |all, claimed| install::solve_each(all, &order, &[], claimed),
             &lockfile::left_out(Some(&lock_path), None),
         )
     })?;

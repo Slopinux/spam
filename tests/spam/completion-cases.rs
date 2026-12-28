@@ -381,6 +381,13 @@ fn positions(c: &mut Checks) {
     ] {
         c.check(offered(before, "").is_empty(), &format!("completion: no profiles without one DIR: {:?}", before));
     }
+    // --locked-from does not work with --build, and only once (spam-003), in either order.
+    for before in [&["install", "--locked-from", "/l"][..], &["install", "hello", "--locked-from", "/l"], &["install", "--locked-from", "/l", "--binary"]] {
+        c.check(offered(before, "--bu").is_empty(), &format!("completion: --build after {:?}", before));
+        c.check(offered(before, "--l").is_empty(), &format!("completion: a second --locked-from after {:?}", before));
+    }
+    c.check(offered(&["install", "--locked-from", "/l"], "--b") == list(&["--binary"]), "completion: --binary after --locked-from");
+    c.check(offered(&["bootstrap", "/mnt", "--locked-from", "/l"], "--l").is_empty(), "completion: a second --locked-from for bootstrap");
     c.check(offered(&["repo", "sign", "/d"], "--r") == list(&["--root-sha256"]), "completion: publisher options");
     c.check(offered(&["repo", "sign"], "--u") == list(&[]), "completion: no scope options for publishers");
     c.check(offered(&["repo"], "--") == list(&[]), "completion: no options before the subcommand");
