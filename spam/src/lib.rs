@@ -36,6 +36,7 @@ pub mod versions;
 pub mod aliases;
 pub mod query;
 pub mod scope;
+pub mod sysroot;
 pub mod links;
 pub mod profile;
 pub mod history;

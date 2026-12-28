@@ -563,31 +563,40 @@ pub fn absolute_with(path: &str, create: bool, policy: Policy, public: bool) -> 
         )
     })?);
     for component in path.split('/').filter(|s| !s.is_empty()) {
-        if component == "." || component == ".." {
-            return Err(Error::Invalid("dot components in state path"));
-        }
-        fd = match fd.dir(component) {
-            Ok(fd) => fd,
-            Err(Error::Io(ffi::ENOENT)) if create => match fd.mkdir_managed(component, policy) {
-                Ok(next) => next,
-                Err(Error::Io(ffi::EEXIST)) => fd.dir(component)?,
-                Err(e) => return Err(e),
-            },
-            // Linux ELOOP (a symbolic link under O_NOFOLLOW) and ENOTDIR.
-            Err(Error::Io(40 | 20)) => return Err(Error::Invalid(SYMLINK_COMPONENT)),
+        fd = self::component(&fd, component, create.then_some(policy), public)?;
+    }
+    Ok(fd)
+}
+/// One step of `absolute_with`: the directory `name` of `parent`, never through a
+/// symbolic link, created with the mode of `create` when it is missing. It must
+/// belong to root or the caller and be writable by nobody else (a root-owned
+/// sticky directory may be), and be searchable by everyone when `public`. For the
+/// members of its group only the group's bits count, so both are needed.
+pub fn component(parent: &Fd, name: &str, create: Option<Policy>, public: bool) -> Result<Fd> {
+    if name == "." || name == ".." {
+        return Err(Error::Invalid("dot components in state path"));
+    }
+    let fd = match (parent.dir(name), create) {
+        (Ok(fd), _) => fd,
+        (Err(Error::Io(ffi::ENOENT)), Some(policy)) => match parent.mkdir_managed(name, policy) {
+            Ok(next) => next,
+            Err(Error::Io(ffi::EEXIST)) => parent.dir(name)?,
             Err(e) => return Err(e),
-        };
-        let st = fd.stat()?;
-        if st.st_uid != 0 && st.st_uid != uid()
-            || st.st_mode & 0o022 != 0 && !(st.st_uid == 0 && st.st_mode & 0o1000 != 0)
-        {
-            return Err(Error::Invalid("unsafe state path ancestor"));
-        }
-        if public && st.st_mode & 0o001 == 0 {
-            return Err(Error::Invalid(
-                "system state path must be searchable by every user",
-            ));
-        }
+        },
+        // Linux ELOOP (a symbolic link under O_NOFOLLOW) and ENOTDIR.
+        (Err(Error::Io(40 | 20)), _) => return Err(Error::Invalid(SYMLINK_COMPONENT)),
+        (Err(e), _) => return Err(e),
+    };
+    let st = fd.stat()?;
+    if st.st_uid != 0 && st.st_uid != uid()
+        || st.st_mode & 0o022 != 0 && !(st.st_uid == 0 && st.st_mode & 0o1000 != 0)
+    {
+        return Err(Error::Invalid("unsafe state path ancestor"));
+    }
+    if public && st.st_mode & 0o011 != 0o011 {
+        return Err(Error::Invalid(
+            "system state path must be searchable by every user",
+        ));
     }
     Ok(fd)
 }

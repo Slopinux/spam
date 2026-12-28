@@ -86,7 +86,7 @@ pub fn versions(db: &Database, name: &str, target: &Target) -> Result<Answer> {
         let (version, shown) = match &link {
             Link::Store(_) => (
                 alias[prefix.len()..].to_string(),
-                aliases::target(&link, &target.shown_state()),
+                aliases::target(&link, &target.link_state()),
             ),
             Link::Entry(entry) => (entry[prefix.len()..].to_string(), entry.clone()),
         };

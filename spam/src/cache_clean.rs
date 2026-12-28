@@ -140,7 +140,7 @@ pub fn prepare(target: &Target, dry: bool, hook: Hook) -> Result<Cleaning> {
         dirs: Vec::new(),
         lock: None,
     };
-    if let Some(root) = store::open_root(&target.state, policy, false, target.public)? {
+    if let Some(root) = store::open_target(target, false)? {
         if !dry {
             cleaning.lock = Some(store::lock(&root, true)?);
             hook("locked")?;

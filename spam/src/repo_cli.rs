@@ -48,7 +48,7 @@ fn writer(target: &Target, create: bool) -> Result<Option<(Fd, Fd)>> {
             "the system scope's repositories can only be changed by root".to_string(),
         ));
     }
-    let Some(root) = store::open_root(&target.state, policy, create, target.public)? else {
+    let Some(root) = store::open_target(target, create)? else {
         return Ok(None);
     };
     let lock = store::lock(&root, true)?;
@@ -86,7 +86,7 @@ pub fn claims(target: &Target) -> Result<repos::Claims> {
 fn reader(target: &Target) -> Result<Repos> {
     let policy = target.policy();
     let shown = target.shown_state();
-    match store::open_root(&target.state, policy, false, target.public)? {
+    match store::open_target(target, false)? {
         None => Ok(Repos::none(&shown, policy)),
         Some(root) => Repos::open(&root, &shown, policy, false),
     }
@@ -1376,7 +1376,7 @@ pub fn check(target: &Target, repair: bool, hook: Hook) -> Result<Vec<String>> {
 /// The repository half of `check` (doctor reports it separately from the cache).
 pub fn check_repositories(target: &Target, repair: bool, hook: Hook) -> Result<Vec<String>> {
     let policy = target.policy();
-    let Some(root) = store::open_root(&target.state, policy, false, target.public)? else {
+    let Some(root) = store::open_target(target, false)? else {
         return Ok(Vec::new());
     };
     Repos::open(&root, &target.shown_state(), policy, false)?.check(repair, hook)
@@ -1385,7 +1385,7 @@ pub fn check_repositories(target: &Target, repair: bool, hook: Hook) -> Result<V
 /// The cache half of `check`.
 pub fn check_cache(target: &Target, repair: bool, hook: Hook) -> Result<Vec<String>> {
     let policy = target.policy();
-    let Some(root) = store::open_root(&target.state, policy, false, target.public)? else {
+    let Some(root) = store::open_target(target, false)? else {
         return Ok(Vec::new());
     };
     crate::cache::Cache::open(&root, &target.shown_state(), policy, false)?.check(repair, hook)

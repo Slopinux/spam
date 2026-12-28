@@ -714,6 +714,52 @@ looks at the profile and decides everything under it (exists, database, audit,
 package count, `--yes`), so a concurrent install into a profile that looked empty
 either gets `busy` or makes the removal need `--yes` (PR #110 review).
 
+### Another system's root: `--sysroot DIR` (spam-001)
+
+Root can manage the system scope of a system that is not running, for example of a new disk
+mounted at `/mnt`:
+
+```sh
+spam --sysroot /mnt repo add core /media/core --root-sha256 "$CORE_SHA256"
+spam --sysroot /mnt install slopsh --dry-run
+spam --sysroot /mnt install slopsh
+spam --sysroot /mnt verify slopsh
+```
+
+It is the same command on another system scope: the same planner, checks, transaction and exit
+statuses. Two things differ:
+
+- **Where files are.** SPAM opens `/mnt/var/lib/spam`, but the links in `tree/` and `aliases/` say
+  `/var/lib/spam/store/…`, as they must once the disk is `/`. The result is what an install inside
+  that system would write; nothing in it names `/mnt`. SPAM reads these links and never follows
+  them, so it cannot end up in the running system through one. No program of the target is run.
+- **What is used.** Everything comes from the target: packages, profiles, repositories, their trusted
+  state, cache and lock. A new root has no repository, so add one first. Nothing of the running
+  system is used, and no configuration file is read, as with `--root`. Files named on the command
+  line (an archive, `--key`, `--ca`, the list for `import`) and a repository in a local directory
+  are read from the running system.
+
+**Commands:** `install`, `import`, `list`, `verify`, `check`, `lock --dry-run`, `update`, and `repo
+add`, `remove`, `list` and `update`. Every other command refuses the option (exit 2). `--system` is
+implied and may be given; `--profile NAME` works as usual; `--user`, `--root` and `install --build`
+are refused. JSON objects have the field `sysroot`, and the last line of an install names the root.
+
+**Only root** may use it, also for a query or a dry run (code `permission`).
+
+**DIR** is an absolute path without `.` or `..`. It must exist: SPAM never creates it and does not
+check that something is mounted there. These are refused with the code `sysroot`, and nothing is
+written:
+
+- a path with a symbolic link in it, also below DIR in `var/lib/spam`;
+- a DIR that is not owned by root, that others may write to, or that not every user may read and
+  search, since it becomes `/`. Both its group and all others need these rights: Linux gives a member
+  of the group only those of the group. `var`, `var/lib` and `var/lib/spam` must let everybody
+  search them in the same way;
+- `/` itself, the running system's SPAM state, and any directory in the path that is one of these
+  under another name (a bind mount);
+- a DIR whose `var`, `var/lib`, `var/lib/spam`, or `store`, `profiles`, `repositories` or `cache`
+  in it, is the running system's own.
+
 ### Build sandbox (Stage 8 #11 part 1, D-112)
 
 A library only: `spam::sandbox::run(&Spec) -> Result<Outcome, Error>` runs one untrusted
@@ -3305,7 +3351,7 @@ spam completion install --w     # --with --with-optional
 
 It offers commands, subcommands and each command's options, and from the local
 state installed package names, profile names and repository names of the scope the
-earlier words select (`--user`, `--system`, `--root DIR`, `--profile NAME`). It
+earlier words select (`--user`, `--system`, `--root DIR`, `--sysroot DIR`, `--profile NAME`). It
 reads without the state lock, creates and downloads nothing, and an unreadable
 state gives no names. It knows every command and option of Stage 8 #11 (`build`, `package`) and #12 and of the
 repository commands (`repo set-ca`, `repo unpublish`, `repo clean`); it does not
