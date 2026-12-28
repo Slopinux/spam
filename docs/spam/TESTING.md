@@ -2071,6 +2071,19 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   an ordinary user, then the filesystem mounted elsewhere, entered with `chroot`, upgraded and
   rolled back.
 
+## An install from a fixed list (`--locked-from`, spam-003)
+
+- `spam-unit` (`lock-cases`): the comparison of a plan with the list, and its messages.
+- `spam-core-run` (`locked_from` in `spam-lock-test.py`): the pinned versions are taken instead of the
+  newest; missing, extra and changed entries, also for installed packages, dependencies and local
+  archives; the same refusals for a dry run; a refusal needs no archive; the profile's own lockfile at
+  the same time; a later upgrade is free; files that are not a trusted lockfile; usage errors.
+- `spam-core-run` (`excluded_versions`): a newer version whose dependency cannot be used stops nothing
+  that is locked to another one, for this option and for a profile lockfile with `install`, `import`
+  and `upgrade`; without a lock it does. `spam-unit` (`repo-config-cases`) has the lookup itself.
+- `spam-sysroot-run`: the option in all four spellings gives the same result.
+- `spam-fuzz`: the rules of `--sysroot`, `bootstrap` and `--locked-from` for every accepted command line.
+
 ## What runs where
 
 In this repository `make check` runs all host suites above, `version-test` (`spam --version` is the version

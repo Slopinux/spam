@@ -10,7 +10,7 @@ use alloc::{
 use spam::{
     database::{Database, Reason, Record},
     export::{self, Line},
-    lockfile::{self, Entry, Lock},
+    lockfile::{self, Entry, Lock, Rule},
     upgrade::Status,
 };
 
@@ -239,7 +239,40 @@ fn export_cases(c: &mut Checks) {
     c.check(Lock::parse(&bytes).as_ref() == Ok(&lock), "lock: the largest lockfile reads back");
 }
 
+/// `--locked-from` (spam-003): the finished plan is exactly the list.
+fn exact_cases(c: &mut Checks) {
+    let rule = |entries: &[(&str, &str, char)], given| Rule {
+        lock: Lock::parse(lock_text(entries).as_bytes()).unwrap_or_default(),
+        path: "/media/base.lock.json".to_string(),
+        given,
+    };
+    let planned = [record("app", "1.0.0", 'a', Reason::Explicit), record("lib", "2.0.0", 'b', Reason::Dependency)];
+    let message = |rule: &Rule, planned: &[Record]| match rule.exact(&planned.iter().collect::<Vec<_>>()) {
+        Ok(()) => String::new(),
+        Err(spam::fs::Error::Repo("locked", m)) => m,
+        Err(_) => "another error".to_string(),
+    };
+    let both = [("app", "1.0.0", 'a'), ("lib", "2.0.0", 'b')];
+    c.check(message(&rule(&both, true), &planned).is_empty(), "locked-from: the same list passes");
+    c.check(message(&rule(&[], true), &[]).is_empty(), "locked-from: nothing planned, nothing listed");
+    c.check(message(&rule(&[], false), &planned).is_empty(), "locked-from: the profile's lock has no such rule");
+    for (list, why) in [
+        (&[("app", "1.0.0", 'a')][..], "lib@2.0.0 is not in the lockfile"),
+        (&[("app", "1.0.0", 'a'), ("lib", "2.0.0", 'b'), ("new", "1.0.0", 'c')], "new@1.0.0 would be missing"),
+        (&[("app", "1.0.0", 'a'), ("lib", "2.0.0", 'c')], "lib@2.0.0 would have another archive (sha256 bbbb"),
+        (&[("app", "1.0.0", 'a'), ("lib", "2.0.1", 'b')], "lib@2.0.1 would be missing, lib@2.0.0 is not in the lockfile;"),
+    ] {
+        let got = message(&rule(list, true), &planned);
+        c.check(got.contains(why) && got.contains("/media/base.lock.json"), &alloc::format!("locked-from: {}: {}", why, got));
+    }
+    let names: Vec<String> = (0..9).map(|i| alloc::format!("p{}", i)).collect();
+    let many = |n: usize| names[..n].iter().map(|p| (p.as_str(), "1.0.0", 'a')).collect::<Vec<_>>();
+    c.check(!message(&rule(&many(8), true), &[]).contains("more"), "locked-from: eight differences are all named");
+    c.check(message(&rule(&many(9), true), &[]).contains("p7@1.0.0 would be missing and 1 more;"), "locked-from: the ninth is counted");
+}
+
 pub(super) fn run(c: &mut Checks) {
     lock_cases(c);
+    exact_cases(c);
     export_cases(c);
 }

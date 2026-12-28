@@ -366,6 +366,8 @@ pub(super) fn arguments(rng: &mut Rng, count: u64, accepted: &mut usize) -> Resu
         b"upgrade", b"outdated", b"--with-optional", b"--yes",
         // D-135: lock, unlock, export FILE, import FILE.
         b"lock", b"unlock", b"export", b"import", b"list.txt",
+        // spam-001 to spam-003: another system's root, bootstrap, --locked-from.
+        b"--sysroot", b"/mnt", b"bootstrap", b"--locked-from", b"./lock.json", b"--build",
     ];
     for i in 0..count {
         let mut args: Vec<Vec<u8>> = alloc::vec![b"spam".to_vec()];
@@ -400,7 +402,10 @@ pub(super) fn arguments(rng: &mut Rng, count: u64, accepted: &mut usize) -> Resu
                 if a != b"--" {
                     words.push(a);
                 }
-            } else if matches!(a, b"--root" | b"--key" | b"--profile" | b"--with" | b"--root-sha256" | b"--mirror") {
+            } else if matches!(
+                a,
+                b"--root" | b"--key" | b"--profile" | b"--with" | b"--root-sha256" | b"--mirror" | b"--sysroot" | b"--locked-from"
+            ) {
                 k += 1;
             } else if !a.starts_with(b"-") {
                 words.push(a);
@@ -411,6 +416,26 @@ pub(super) fn arguments(rng: &mut Rng, count: u64, accepted: &mut usize) -> Resu
         let command = words.first().copied().unwrap_or(b"");
         let add = command == b"repo" && words.get(1).copied() == Some(b"add");
         let has = |o: &[u8]| options.contains(&o);
+        // spam-001: --sysroot is the only target; bootstrap DIR REQUEST names one
+        // itself (spam-002). Neither builds a recipe.
+        let bootstrap = command == b"bootstrap";
+        if bootstrap && (words.len() != 3 || !words[1].starts_with(b"/") || has(b"--sysroot")) {
+            return Err(format!("bootstrap accepted without exactly DIR REQUEST {}", i));
+        }
+        if (bootstrap || has(b"--sysroot")) && (has(b"--user") || has(b"--root") || has(b"--build")) {
+            return Err(format!("another system's root accepted with a second target or --build {}", i));
+        }
+        if has(b"--sysroot")
+            && !(matches!(command, b"install" | b"import" | b"list" | b"check" | b"update")
+                || command == b"lock" && has(b"--dry-run")
+                || command == b"repo" && matches!(words.get(1).copied(), Some(b"add" | b"remove" | b"list" | b"update")))
+        {
+            return Err(format!("--sysroot accepted for {} {}", String::from_utf8_lossy(command), i));
+        }
+        // spam-003: an install that builds nothing.
+        if has(b"--locked-from") && (!(bootstrap || command == b"install") || has(b"--build")) {
+            return Err(format!("--locked-from accepted for {} {}", String::from_utf8_lossy(command), i));
+        }
         if has(b"--root-sha256") && !add {
             return Err(format!("--root-sha256 accepted without repo add {}", i));
         }

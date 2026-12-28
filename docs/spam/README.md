@@ -3143,6 +3143,28 @@ with the scope's mode, at most 128 KiB, strictly (exact keys, format 1, valid
 names and versions, lowercase digests, no duplicates) and only in the canonical
 form `spam lock` writes, so the same profile always gives the same bytes.
 
+**`spam install … --locked-from FILE`** (spam-003) uses a file of the same format for one install, also as
+`bootstrap`:
+
+```sh
+spam bootstrap /mnt slopbase --locked-from /media/base.lock.json
+```
+
+- Repository versions that FILE does not list are not considered, and a local archive must be listed.
+  What an unlisted version needs is not looked up either, so a newer version in the repository cannot
+  stop an install that does not use it.
+- The whole planned profile must be exactly what FILE lists: the same names, versions and archives,
+  with nothing missing and nothing more. Packages that are installed already count too.
+- Otherwise the install is refused with the code `locked` before anything is downloaded or written. A
+  dry run is refused in the same way.
+- FILE is not kept, so later installs and upgrades are free. If the profile has its own lockfile, both
+  hold.
+- FILE must be a trusted file, as for `--key`: no symbolic link in its path, and it and its directories
+  belong to root or the caller and are writable by nobody else. Otherwise the code is `invalid`.
+- It does not work with `install --build`, because a package built here is in no list.
+
+To make such a file, lock a profile that has the wanted packages and copy its `lock.json`.
+
 **`spam lock [--dry-run]`** writes it (a new `.tmp-` file, synced, renamed into
 place); refused (`exists`) when anything is at its name and (`not-found`) for a
 profile without packages. **`spam unlock [--dry-run]`** removes it (`not-found` when

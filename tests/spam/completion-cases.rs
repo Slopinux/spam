@@ -309,6 +309,9 @@ fn positions(c: &mut Checks) {
     c.check(offered(&[], "--h") == list(&["--help"]), "completion: options before the command");
     c.check(offered(&["install"], "--w") == list(&["--with", "--with-optional"]), "completion: install options");
     c.check(offered(&["install"], "--b") == list(&["--binary", "--build"]), "completion: install modes");
+    c.check(offered(&["install", "--binary"], "--l") == list(&["--locked-from"]), "completion: --locked-from");
+    c.check(offered(&["install", "--build"], "--l") == list(&[]), "completion: no --locked-from for --build");
+    c.check(offered(&["install", "--locked-from"], "") == list(&[]), "completion: --locked-from takes a file");
     c.check(offered(&["install", "--build"], "--s") == list(&["--sign-key"]), "completion: sign local build");
     c.check(offered(&["install", "--binary"], "--b").is_empty(), "completion: one install mode");
     c.check(offered(&["list"], "--e") == list(&["--explicit"]), "completion: list options");
@@ -328,7 +331,7 @@ fn positions(c: &mut Checks) {
     c.check(offered(&["--sysroot", "/mnt", "remove"], "") == list(&[]), "completion: nothing for a refused command");
     c.check(
         offered(&["--sysroot", "/mnt", "install"], "--") == list(&[
-            "--binary", "--dry-run", "--json", "--key", "--profile", "--system", "--verbose", "--with", "--with-optional",
+            "--binary", "--dry-run", "--json", "--key", "--locked-from", "--profile", "--system", "--verbose", "--with", "--with-optional",
         ]),
         "completion: install options for --sysroot",
     );
@@ -352,7 +355,8 @@ fn positions(c: &mut Checks) {
     c.check(offered(&["bootstrap", "/mnt"], "") == list(&[]), "completion: bootstrap REQUEST as install's");
     c.check(
         offered(&["bootstrap", "/mnt"], "--") == list(&[
-            "--binary", "--dry-run", "--json", "--key", "--profile", "--system", "--verbose", "--with", "--with-optional",
+            "--binary", "--dry-run", "--json", "--key", "--locked-from", "--profile", "--system", "--verbose", "--with",
+            "--with-optional",
         ]),
         "completion: bootstrap options",
     );
@@ -377,6 +381,13 @@ fn positions(c: &mut Checks) {
     ] {
         c.check(offered(before, "").is_empty(), &format!("completion: no profiles without one DIR: {:?}", before));
     }
+    // --locked-from does not work with --build, and only once (spam-003), in either order.
+    for before in [&["install", "--locked-from", "/l"][..], &["install", "hello", "--locked-from", "/l"], &["install", "--locked-from", "/l", "--binary"]] {
+        c.check(offered(before, "--bu").is_empty(), &format!("completion: --build after {:?}", before));
+        c.check(offered(before, "--l").is_empty(), &format!("completion: a second --locked-from after {:?}", before));
+    }
+    c.check(offered(&["install", "--locked-from", "/l"], "--b") == list(&["--binary"]), "completion: --binary after --locked-from");
+    c.check(offered(&["bootstrap", "/mnt", "--locked-from", "/l"], "--l").is_empty(), "completion: a second --locked-from for bootstrap");
     c.check(offered(&["repo", "sign", "/d"], "--r") == list(&["--root-sha256"]), "completion: publisher options");
     c.check(offered(&["repo", "sign"], "--u") == list(&[]), "completion: no scope options for publishers");
     c.check(offered(&["repo"], "--") == list(&[]), "completion: no options before the subcommand");

@@ -188,15 +188,22 @@ def same_as_inside(w):
     targets = [Target() for _ in FORMS]
     inner = Target()
     inner.become_live()
+    pins = live / "keys/base.lock.json"
+    pins.write_text(json.dumps({"format": 1, "packages": [
+        {"archive": digest(a), "name": n, "version": "1.0.0"} for n, a in (("hello", w.one), ("libgreet", w.greet))]},
+        separators=(",", ":")) + "\n")
     shutil.copytree(live / "repo", inner.path / "repo", symlinks=True)
     shutil.copytree(live / "keys", inner.path / "keys")
     for t in targets:
         w.add("--sysroot", t.at)
     w.add(inside=inner.path)
     local = [shown(w.two), "--with", shown(w.greet), "--key", shown(w.key)]
-    steps = [(0, ["hello@1.0.0", "--dry-run"]), (0, ["hello@1.0.0"]), (0, ["hello@1.0.0"]), (0, ["hello@1"]),
+    pinned = ["--locked-from", shown(pins)]
+    steps = [(1, ["extra", *pinned]), (0, ["hello", *pinned, "--dry-run"]), (0, ["hello", *pinned]),
+             (0, ["hello@1.0.0", "--dry-run"]), (0, ["hello@1.0.0"]), (0, ["hello@1.0.0"]), (0, ["hello@1"]),
              (0, ["--binary", "hello"]), (0, ["wants"]), (0, ["wants", "--with-optional"]), (0, local), (0, local),
              (1, ["absent"]), (1, ["hello@3"]), (1, [shown(w.two), "--key", shown(w.repo / "timestamp.json")]),
+             (1, ["hello", *pinned]),
              (2, ["hello", "--user"]), (2, [shown(w.two)]), (2, ["hello", "--key", shown(w.key)]), (2, ["hello", "x"]), (2, [])]
 
     def answer(t, r):

@@ -5,7 +5,7 @@ answers 8 and 9 and every agent's choice of D-135: the lock holds on every path
 that picks a version (install NAME, NAME@SPEC, a local archive, `--with`, a
 dependency pulled in, upgrade of one name and of all, import), `unlock`
 restores the earlier behaviour exactly, hostile lockfiles and export files,
-import's trust path, and errors and self-SIGKILL at every checkpoint of `lock`,
+import's trust path, `install --locked-from FILE` (spam-003), and errors and self-SIGKILL at every checkpoint of `lock`,
 `unlock` and `import`.
 """
 import hashlib
@@ -810,6 +810,188 @@ def rollback_locked(s):
     assert s.value(state, "check")["ok"]
 
 
+def locked_from(s):
+    """`install --locked-from FILE` (spam-003): FILE limits the versions of one
+    install, and the whole planned profile must be exactly what it lists."""
+    f = Fixture(s, "lkfrom")
+    f.newer(s)
+    folder = s.base / "lk-from"
+    folder.mkdir(mode=0o755)
+    old = [("hello", "1.0.0", f.hello1), ("libgreet", "1.0.0", f.lib1)]
+    new = [("hello", "1.2.0", f.hello3), ("libgreet", "1.1.0", f.lib2)]
+    tool = ("tool", "1.0.0", f.tool)
+
+    def lock(name, records):
+        path = folder / name
+        path.write_bytes(records if isinstance(records, bytes) else lock_bytes(records))
+        path.chmod(0o644)
+        return path
+
+    def refused(state, path, *words, args=("hello",), code="locked", names=None):
+        """The same refusal for the install and its preview, and no change."""
+        before = s.snapshot(state)
+        errors = [s.error(state, "install", *args, "--locked-from", path, *extra) for extra in ([], ["--dry-run"])]
+        assert errors[0] == errors[1] and errors[0]["code"] == code, (path.name, errors)
+        for word in (str(path), *words):
+            assert word in errors[0]["message"], (word, errors[0])
+        assert s.snapshot(state) == before, path.name
+
+    good = lock("old", old)
+    state = f.state(s, "lk-from-new")
+    empty = s.snapshot(state)
+    dry = s.value(state, "install", "hello", "--locked-from", good, "--dry-run")
+    assert dry["would_change"] and s.snapshot(state) == empty, dry
+    # Pinned versions, not the newest, also for the dependency.
+    done = s.value(state, "install", "hello", "--locked-from", good)
+    assert s.names(state) == {("hello", "1.0.0"), ("libgreet", "1.0.0")} and done["plan"] == dry["plan"], done
+    assert not lockfile(state).exists()
+    again = s.value(state, "install", "hello", "--locked-from", good)
+    assert not again["changed"], again
+    # Missing, extra and changed entries.
+    refused(state, lock("missing", [*old, tool]), "tool@1.0.0 would be missing")
+    refused(state, lock("without-hello", [old[1]]), "hello@1.0.0 is not in the lockfile", args=("hello@1.0.0",))
+    refused(state, lock("other-archive", [("hello", "1.0.0", f.hello2), old[1]]), "hello@1.0.0", "archive")
+    refused(state, lock("newer", new), "hello@1.0.0 is not in the lockfile", "libgreet@1.0.0 is not in the lockfile")
+    refused(state, lock("nothing", []), "hello@1.0.0 is not in the lockfile")
+    refused(state, good, "hello@1.1.0 is not in the lockfile (locked: 1.0.0)", args=("hello@1.1.0",))
+    # What is installed already counts too.
+    s.value(state, "install", "tool")
+    refused(state, good, "tool@1.0.0 is not in the lockfile")
+    assert not s.value(state, "install", "tool", "--locked-from", lock("three", [*old, tool]))["changed"]
+    # Not kept: the next upgrade is free.
+    assert s.value(state, "upgrade")["changed"]
+    assert s.names(state) == {("hello", "1.2.0"), ("libgreet", "1.1.0"), ("tool", "1.0.0")}
+
+    # On a new profile a dependency that is left out is said to be the file's doing.
+    state = f.state(s, "lk-from-dependency")
+    refused(state, lock("no-dependency", [old[0]]), "outside the lock were not considered")
+    refused(state, folder / "nothing", "hello is not in the lockfile: --locked-from")
+    # Refused before anything is downloaded: the archive is not even there.
+    store = [p for p in f.directory.rglob("*") if p.is_file() and p.read_bytes() == f.hello1.read_bytes()]
+    assert len(store) == 1, store
+    moved = folder / "hidden"
+    store[0].rename(moved)
+    refused(state, folder / "missing", "tool@1.0.0 would be missing")
+    moved.rename(store[0])
+
+    # With the profile's own lockfile both hold.
+    path = lockfile(state)
+    s.value(state, "install", "hello@1.0.0")
+    s.value(state, "lock")
+    refused(state, folder / "newer", "hello@1.0.0 is not in the lockfile")
+    s.value(state, "remove", "hello")
+    s.value(state, "autoremove")
+    assert s.names(state) == set() and path.exists()
+    before = s.snapshot(state)
+    error = s.error(state, "install", "hello", "--locked-from", folder / "newer")
+    assert error["code"] == "locked" and s.snapshot(state) == before, error
+    path.write_bytes(lock_bytes([old[0], new[1]]))
+    refused(state, good, str(path), "outside the lock were not considered")
+    path.write_bytes(lock_bytes(old))
+    s.value(state, "install", "hello", "--locked-from", good)
+    assert s.names(state) == {("hello", "1.0.0"), ("libgreet", "1.0.0")} and path.read_bytes() == lock_bytes(old)
+
+    # Local archives.
+    local = s.state("lk-from-local")
+    args = (f.hello1, "--with", f.lib1, "--key", s.c["key"])
+    refused(local, folder / "newer", "libgreet@1.0.0 is not in the lockfile (locked: 1.1.0)", args=args)
+    refused(local, folder / "other-archive", "is locked with another archive", args=args)
+    refused(local, folder / "missing", "tool@1.0.0 would be missing", args=args)
+    assert s.value(local, "install", *args, "--locked-from", good)["changed"]
+
+    # Files that are not a trusted lockfile.
+    text = good.read_bytes()
+    for name, data in [("spaces", text.replace(b":", b": ")), ("format", text.replace(b'"format":1', b'"format":2')),
+                       ("image-lock", b"package hello 1.0.0 " + digest(f.hello1).encode() + b"\n"),
+                       ("empty", b""), ("huge", b" " * (200 * 1024))]:
+        refused(local, lock(name, data), "cannot be used", code="invalid")
+    (folder / "link").symlink_to(good)
+    os.link(folder / "three", folder / "hard-link")
+    (folder / "directory").mkdir()
+    lock("writable", old).chmod(0o664)
+    for name in ("link", "hard-link", "directory", "writable", "absent"):
+        refused(local, folder / name, "cannot be used", code="invalid")
+    folder.chmod(0o777)
+    refused(local, good, "cannot be used", code="invalid")
+    folder.chmod(0o755)
+
+    for args in (["remove", "hello"], ["upgrade"], ["import", "x"], ["lock"], ["update"],
+                 ["install", "hello", "--build", "--sign-key", "k"], ["install", "hello", "--locked-from", good]):
+        error = s.error(local, *args, "--locked-from", good, status=2)
+        assert error["code"] == "usage" and "--locked-from" in error["message"], (args, error)
+
+
+def excluded_versions(s):
+    """A version outside the lock counts for nothing, so its own dependencies cannot stop a plan that
+    does not need it (review of spam-003). Here lkbase 1.1.0 needs a name with only a recipe."""
+    base1 = archive(s, "lkbase", "1.0.0", path="lib/lkbase")
+    base2 = archive(s, "lkbase", "1.1.0", dependency="lkcooked@>=1.0.0", path="lib/lkbase")
+    base3 = archive(s, "lkbase", "2.0.0", dependency="lkdeep@>=1.0.0", path="lib/lkbase")
+    deep = archive(s, "lkdeep", "1.0.0", path="lib/lkdeep")
+    app0 = archive(s, "lkapp", "0.9.0", path="bin/lkapp")
+    app1 = archive(s, "lkapp", "1.0.0", dependency="lkbase@>=1.0.0", path="bin/lkapp")
+    top = archive(s, "lktop", "1.0.0", dependency="lkbase@>=2.0.0")
+    first = [base1, app0, app1]
+    directory, root = repository(s, "lkexcl", first)
+    pinned = {("lkapp", "1.0.0"), ("lkbase", "1.0.0")}
+    good = s.base / "lk-excluded.json"
+    good.write_bytes(lock_bytes([("lkapp", "1.0.0", app1), ("lkbase", "1.0.0", base1)]))
+    incomplete = s.base / "lk-excluded-app.json"
+    incomplete.write_bytes(lock_bytes([("lkapp", "1.0.0", app1)]))
+    only_top = s.base / "lk-excluded-top.json"
+    only_top.write_bytes(lock_bytes([("lktop", "1.0.0", top)]))
+    listed = s.base / "lk-excluded.txt"
+    listed.write_bytes(b"# spam export 1\nlkapp@1.0.0\n")
+    for path in (good, incomplete, only_top, listed):
+        path.chmod(0o600)
+
+    def state(label, *steps, lock=None):
+        made = s.state(f"lk-excl-{label}")
+        add(s, made, "lkexcl", directory, root)
+        for step in steps:
+            s.value(made, *step)
+        if lock:
+            s.value(made, "install", "lkapp@0.9.0")
+            mode = file_mode(made)
+            s.value(made, "remove", "lkapp")
+            lockfile(made).write_bytes(lock_bytes(lock))
+            lockfile(made).chmod(mode)
+        return made
+
+    free = state("before")
+    before = s.value(free, "install", "lkapp", "--locked-from", good, "--dry-run")
+    recipe = s.recipe("lkcooked")
+    s.publish(directory, "lkexcl", packages=entries(*first, base2), recipes=[recipe], version=2)
+    s.value(free, "update")
+    # Without a lock the newer version counts, and what it needs cannot be used.
+    for args in (["install", "lkapp@1.0.0"], ["import", listed]):
+        error = s.error(free, *args)
+        assert "lkcooked" in error["message"] and error["code"] == "unsupported", (args, error)
+    dry = s.value(free, "install", "lkapp", "--locked-from", good, "--dry-run")
+    assert dry["plan"] == before["plan"], (dry, before)
+    done = s.value(free, "install", "lkapp", "--locked-from", good)
+    assert done["plan"] == before["plan"] and s.names(free) == pinned and s.value(free, "check")["ok"], done
+    # What the messages say is not changed by the entry that cannot be followed.
+    for made, path in ((state("incomplete"), incomplete), (state("incomplete-top"), only_top)):
+        name = "lkapp" if path == incomplete else "lktop"
+        if name == "lktop":
+            s.publish(directory, "lkexcl", packages=entries(*first, base2, base3, deep, top), recipes=[recipe], version=3)
+            s.value(made, "update")
+        for extra in ([], ["--dry-run"]):
+            error = s.error(made, "install", name, "--locked-from", path, *extra)
+            assert error["code"] == "locked" and "outside the lock were not considered" in error["message"], error
+            assert "lkcooked" not in error["message"] and str(path) in error["message"], error
+        assert s.names(made) == set()
+    # The same with the profile's own lockfile, for every command that looks up dependencies.
+    lock = [("lkapp", "0.9.0", app0), ("lkapp", "1.0.0", app1), ("lkbase", "1.0.0", base1)]
+    for label, args in (("install", ["install", "lkapp"]), ("import", ["import", listed]), ("upgrade", ["upgrade"])):
+        made = state(label, lock=lock)
+        if label == "upgrade":
+            s.value(made, "install", "lkapp@0.9.0")
+        assert s.value(made, *args, "--dry-run")["would_change"], label
+        assert s.value(made, *args)["changed"] and s.names(made) == pinned, (label, s.names(made))
+
+
 def matrices(s, f, listed):
     """Errors and self-SIGKILL at every checkpoint of lock, unlock and import:
     afterwards check passes, the state is the old or the new one, and a retry
@@ -914,4 +1096,6 @@ def test(s):
     import_limits(s, f)
     g, listed = export_import(s)
     rollback_locked(s)
+    locked_from(s)
+    excluded_versions(s)
     s.c["matrix"].extend(matrices(s, g, listed))

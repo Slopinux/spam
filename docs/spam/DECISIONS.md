@@ -6645,3 +6645,23 @@ raised, its exit status and its class are unchanged. Host case
   say `install`.
 - **Not included:** a list of packages, a default base package, repository setup and disk work. A base
   system is an ordinary metapackage, and `spam import` installs a list.
+
+## spam-003 — `install --locked-from FILE`: one install from a fixed list
+
+- **Date:** 2026-12-28 · **Status:** implemented (Slopinux/slopinux#580, third step).
+- **Problem:** an image must install the exact archives that were reviewed. The profile's own lockfile
+  (D-135) does not fit: it stays and stops later upgrades, and it only limits what may be added, so a
+  missing package would go unnoticed.
+- **Decision:** the option takes a file in D-135's format. It limits the choice of versions as a
+  lockfile does, and the finished plan must equal it. Nothing about it is stored. It is an option of
+  `install`, so `bootstrap` and `--sysroot` have it too.
+- **A trusted file, as for `--key`:** the packages are signed anyway, but who can change the list can
+  choose an old version that the repository still offers.
+- **No new format.** The image's own lock also lists a kernel, a loader and tools. The image builder
+  takes the packages out of it; SPAM knows nothing about images.
+- **Not for `import`,** which installs a list of explicit packages: #580 asks for `install` only.
+- **The list counts while dependencies are looked up,** not only afterwards. Before the review, SPAM
+  followed the dependencies of every matching version and left the unlisted ones out later, so a newer
+  version that needed something unusable stopped a complete list. Profile lockfiles (D-135) had the
+  same fault in `install`, `import` and `upgrade`, and all of them use this lookup. The unlisted
+  versions are looked at only for the message of a plan that failed, to tell whether the lock is why.
