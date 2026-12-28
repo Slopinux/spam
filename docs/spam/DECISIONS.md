@@ -6665,3 +6665,14 @@ raised, its exit status and its class are unchanged. Host case
   version that needed something unusable stopped a complete list. Profile lockfiles (D-135) had the
   same fault in `install`, `import` and `upgrade`, and all of them use this lookup. The unlisted
   versions are looked at only for the message of a plan that failed, to tell whether the lock is why.
+
+## spam-004 — `spam package` makes a package without files if there is no `payload/`
+
+- **Date:** 2026-12-28 · **Status:** implemented (needed by `slopbase`, Slopinux/slopinux#580).
+- **Problem:** SPAM installs metapackages (D-137), but no command made one: `spam package` refused an empty
+  `payload/`. The tests made theirs with a test program.
+- **Decision:** a directory with `package.toml` and no `payload/` gives a package without files, if it has
+  `runtime` dependencies. An empty `payload/` stays refused, since it usually means that a build installed
+  nothing. `spam build` does not change: its script always has a `$DESTDIR`.
+- **Alternatives:** a new option or a new field in `package.toml`. The owners' signing tools would have to
+  pass the option, and D-137 decided against a field.

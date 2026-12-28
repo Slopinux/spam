@@ -943,7 +943,7 @@ def package_cmd():
     res = spam(["package", p, "--sign-key", key, "--output", out], root_state=False, status=1)
     check("already exists" in err(res), "package: an existing output is never replaced")
     for label, mutate, text in [
-        ("no-payload", lambda: shutil.rmtree(p / "payload"), "payload does not exist"),
+        ("no-payload", lambda: shutil.rmtree(p / "payload"), "payload does not exist; only a package with runtime dependencies"),
         ("empty", lambda: (shutil.rmtree(p / "payload"), (p / "payload").mkdir()), "payload is empty"),
         ("setuid", lambda: (p / "payload/bin/tool").chmod(0o4755), "set-user-ID"),
         ("fifo", lambda: os.mkfifo(p / "payload/p"), "device, FIFO or socket"),
@@ -966,6 +966,26 @@ def package_cmd():
         (p / "package.toml").write_text(saved)
         if (p / "payload").is_symlink():
             (p / "payload").unlink()
+    # spam-004: without payload/ a package that installs others has no files; an empty payload/ is
+    # still a mistake.
+    kit = d / "kit"
+    kit.mkdir()
+    manifest = HEAD.format(name="kit", version="0.1", arch='"x86_64"', build="").replace("runtime = []", 'runtime = ["tool"]')
+    (kit / "package.toml").write_text(manifest)
+    res = spam(["package", kit, "--sign-key", key, "--output", out, "--json"], root_state=False)
+    made = out / "kit-0.1-x86_64.slpkg"
+    check(read_slpkg(made) == (manifest, {}), f"package without files: {read_slpkg(made)}")
+    public = d / "kit.pub"
+    public.write_text(json.loads(res.stdout)["public_key"] + "\n")
+    public.chmod(0o644)
+    root = d / "kit-state"
+    spam(["install", made, "--with", out / "tool-0.1-x86_64.slpkg", "--key", public, "--root", root], root_state=False)
+    listed = json.loads(spam(["list", "--json", "--root", root], root_state=False).stdout)
+    check([(q["name"], q["reason"]) for q in listed] == [("kit", "explicit"), ("tool", "dependency")], f"package without files installs others: {listed}")
+    (kit / "payload").mkdir()
+    o = fresh("package-kit-empty")
+    res = spam(["package", kit, "--sign-key", key, "--output", o], root_state=False, status=1)
+    check("payload is empty" in err(res) and not any(o.iterdir()), f"an empty payload/ is refused: {err(res)}")
 
 
 def as_root():

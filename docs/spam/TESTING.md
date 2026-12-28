@@ -2084,6 +2084,11 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
 - `spam-sysroot-run`: the option in all four spellings gives the same result.
 - `spam-fuzz`: the rules of `--sysroot`, `bootstrap` and `--locked-from` for every accepted command line.
 
+## A package without files (spam-004)
+
+`spam-build-run` signs a directory without `payload/`, installs the package with the one it depends on,
+and refuses it without dependencies and with an empty `payload/`.
+
 ## What runs where
 
 In this repository `make check` runs all host suites above, `version-test` (`spam --version` is the version
