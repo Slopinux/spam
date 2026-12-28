@@ -863,7 +863,9 @@ pub fn package_recipe(path: &str, output: &str, sign_key: &str, hook: Hook) -> R
 }
 
 /// `spam package DIR`: `DIR/package.toml` (package metadata; no `[local-build]`)
-/// and the prepared tree `DIR/payload/`, signed without running anything.
+/// and the prepared tree `DIR/payload/`, signed without running anything. Without
+/// `DIR/payload` the package has no files, and must install others (spam-004). An
+/// empty one stays refused: then something was not copied into it.
 pub fn package_tree(recipe: &str, output: &str, sign_key: &str, hook: Hook) -> Result<Built> {
     refuse_root("package")?;
     let dir = open_dir(recipe, "package directory")?;
@@ -880,7 +882,16 @@ pub fn package_tree(recipe: &str, output: &str, sign_key: &str, hook: Hook) -> R
         Ok(_) => return Err(fail(format!("{}/{} already exists; remove it or choose another --output", output, file))),
         Err(e) => return Err(e),
     }
-    let entries = build_tree::collect(&dir, "payload").map_err(|r| refusal("payload", r))?;
+    let entries = match fs::lstat(&dir, "payload") {
+        Err(Error::Io(ffi::ENOENT)) => {
+            let runtime = table.get("dependencies").and_then(|d| d.get("runtime")).and_then(crate::toml::Value::as_array);
+            if runtime.is_none_or(|list| list.is_empty()) {
+                return Err(fail("payload does not exist; only a package with runtime dependencies may have no files".to_string()));
+            }
+            Vec::new()
+        }
+        _ => build_tree::collect(&dir, "payload").map_err(|r| refusal("payload", r))?,
+    };
     let bytes = sign(sign_key, &public, &text, &entries)?;
     publish(&out, &file, &bytes, hook, "package-output")?;
     Ok(Built {

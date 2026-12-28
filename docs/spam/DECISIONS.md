@@ -6660,3 +6660,14 @@ raised, its exit status and its class are unchanged. Host case
 - **No new format.** The image's own lock also lists a kernel, a loader and tools. The image builder
   takes the packages out of it; SPAM knows nothing about images.
 - **Not for `import`,** which installs a list of explicit packages: #580 asks for `install` only.
+
+## spam-004 — `spam package` makes a package without files if there is no `payload/`
+
+- **Date:** 2026-12-28 · **Status:** implemented (needed by `slopbase`, Slopinux/slopinux#580).
+- **Problem:** SPAM installs metapackages (D-137), but no command made one: `spam package` refused an empty
+  `payload/`. The tests made theirs with a test program.
+- **Decision:** a directory with `package.toml` and no `payload/` gives a package without files, if it has
+  `runtime` dependencies. An empty `payload/` stays refused, since it usually means that a build installed
+  nothing. `spam build` does not change: its script always has a `$DESTDIR`.
+- **Alternatives:** a new option or a new field in `package.toml`. The owners' signing tools would have to
+  pass the option, and D-137 decided against a field.

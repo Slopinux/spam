@@ -1213,7 +1213,9 @@ entry in place. `spam cache clean --yes` removes cached builds (D-138).
 **`spam package DIR --sign-key FILE [--output DIR] [--json]`** signs a prepared tree
 without running anything: `DIR/package.toml` (package metadata, exactly one
 architecture, no `[local-build]`) is used unchanged as the metadata and `DIR/payload/`
-becomes the package, with the `$DESTDIR` rules above. Refused as root (user ID 0;
+becomes the package, with the `$DESTDIR` rules above. Without `DIR/payload` the package has no files
+(a metapackage). That is accepted only if it has `runtime` dependencies, and an empty `DIR/payload/` is
+refused, because then something was not copied into it (spam-004). Refused as root (user ID 0;
 a group ID 0 is not checked, since nothing runs) and with `--root`, `--profile`,
 `--user` or `--system`.
 
