@@ -132,6 +132,20 @@ pub fn run(c: &mut Checks, digest: &str) -> Result<()> {
     inside(None, "/spam", &["verify", "hello@1.0.0"], "new system: the old version is back");
     inside(guest, program, &[], "new system: the old program runs");
     inside(None, "/spam", &["check"], "new system: check after the rollback");
+    // Why a root is refused if only its group lacks a right: the guest is in the group here, so
+    // the rights of all others do not count for them.
+    let root = fs::absolute("/moved", false)?;
+    // SAFETY: root changes the group of its own test directory.
+    fs::cvt(unsafe { ffi::fchown(root.0, 0, GUEST) })?;
+    for (mode, runs) in [(0o705, false), (0o755, true)] {
+        root.mode(mode)?;
+        let got = spawn_in(Some("/moved"), guest, program, &[], &ROOT_ENV, None);
+        c.check(exited(&got, 0) == runs, &format!("new system: with the root's mode {:o} the guest runs a program: {}", mode, runs));
+        if !runs {
+            refused(c, "/moved", "a root whose group may not enter it")?;
+        }
+    }
+    drop(root);
     c.check(snapshot_var()? == live, "sysroot: the running system never changed");
     unmount("/moved/srv")?;
     unmount("/moved")

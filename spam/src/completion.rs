@@ -180,6 +180,16 @@ impl Line<'_> {
     fn allows(&self, c: &Command) -> bool {
         self.sysroot.is_none() || c.common.contains(&"--sysroot")
     }
+    /// The other system's root that the words name: `--sysroot DIR` or the DIR
+    /// of `bootstrap DIR` (spam-002). Err when `bootstrap` has no DIR yet, or
+    /// both name one: then no system's names fit.
+    fn place(&self) -> Result<Option<&str>, ()> {
+        match (self.positional.first(), self.positional.get(1), self.sysroot) {
+            (Some(&"bootstrap"), Some(dir), None) => Ok(Some(dir)),
+            (Some(&"bootstrap"), _, _) => Err(()),
+            (_, _, given) => Ok(given),
+        }
+    }
 }
 
 fn walk<'a>(words: &[&'a str]) -> Line<'a> {
@@ -252,16 +262,17 @@ fn subcommands<'a>(line: &'a Line, first: &'a str) -> impl Iterator<Item = Strin
 /// `names` reads the local state's names of one kind.
 pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) -> Vec<String>) -> Vec<String> {
     let line = walk(before);
+    let place = line.place();
     let scope = Scope {
         user: line.user,
         system: line.system,
         root: line.root.map(str::to_string),
-        sysroot: line.sysroot.map(str::to_string),
+        sysroot: place.unwrap_or(None).map(str::to_string),
         profile: line.profile.map(str::to_string),
     };
     let found = find(&line.positional).filter(|(c, _)| line.allows(c));
     let mut out: Vec<String> = match line.value_of {
-        Some("--profile") => names(Names::Profiles, &scope),
+        Some("--profile") if place.is_ok() => names(Names::Profiles, &scope),
         Some(_) => Vec::new(),
         None if current.starts_with('-') && !line.dashdash => match (found, line.positional.is_empty()) {
             (_, true) => FIRST.iter().map(|s| s.to_string()).collect(),
@@ -276,8 +287,6 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
                 .chain(c.options)
                 // The parser refuses `build --profile` without `--install`.
                 .filter(|o| !(c.words == "build" && **o == "--profile" && !line.install))
-                // `--sysroot` is the target; the parser refuses a second one.
-                .filter(|o| !(line.sysroot.is_some() && matches!(**o, "--user" | "--root")))
                 .filter(|o| !(installs(c) && line.binary && matches!(**o, "--with" | "--key")))
                 .chain(["--binary", "--build"].iter()
                     .filter(|o| **o == "--binary" || c.words == "install" && line.sysroot.is_none())
@@ -313,6 +322,10 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
             _ => Vec::new(),
         },
     };
+    // The parser refuses a second target beside `--sysroot`, in either order.
+    let target = line.sysroot.is_some();
+    let other = target || line.user || line.root.is_some();
+    out.retain(|w| !(target && matches!(w.as_str(), "--user" | "--root") || other && w == "--sysroot"));
     out.retain(|w| w.starts_with(current) && offerable(w));
     out.sort();
     out.dedup();
