@@ -29,6 +29,7 @@ fn sample(words: &str) -> Option<Vec<&'static str>> {
     let date_targets = "targets=2030-01-01T00:00:00Z";
     Some(match words {
         "install" => vec!["install", "./a.slpkg", "--key", "/k"],
+        "bootstrap" => vec!["bootstrap", "/mnt", "./a.slpkg", "--key", "/k"],
         "remove" | "info" | "fetch-recipe" | "files" | "verify" | "mark-explicit" | "mark-dependency" | "protect"
         | "unprotect" | "deps" | "rdeps" | "graph" | "versions" | "current" | "pin" | "unpin" => {
             vec![static_word(words), "pkg"]
@@ -331,6 +332,17 @@ fn positions(c: &mut Checks) {
         ]),
         "completion: install options for --sysroot",
     );
+    // `bootstrap DIR REQUEST` (spam-002) offers the same, without a second target.
+    c.check(offered(&["bootstrap"], "") == list(&[]), "completion: bootstrap DIR is a directory");
+    c.check(offered(&["bootstrap", "/mnt"], "") == list(&[]), "completion: bootstrap REQUEST as install's");
+    c.check(
+        offered(&["bootstrap", "/mnt"], "--") == list(&[
+            "--binary", "--dry-run", "--json", "--key", "--profile", "--system", "--verbose", "--with", "--with-optional",
+        ]),
+        "completion: bootstrap options",
+    );
+    c.check(offered(&["bootstrap", "/mnt", "./x"], "--b") == list(&[]), "completion: bootstrap of an archive has no --binary");
+    c.check(offered(&["bootstrap", "/mnt", "--binary"], "--w") == list(&["--with-optional"]), "completion: bootstrap --binary");
     c.check(offered(&["repo", "sign", "/d"], "--r") == list(&["--root-sha256"]), "completion: publisher options");
     c.check(offered(&["repo", "sign"], "--u") == list(&[]), "completion: no scope options for publishers");
     c.check(offered(&["repo"], "--") == list(&[]), "completion: no options before the subcommand");

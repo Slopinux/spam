@@ -123,7 +123,8 @@ class Target:
 # The spellings of one request (the issue's acceptance list).
 FORMS = [lambda t, *a: ["--sysroot", t.at, "install", *a],
          lambda t, *a: ["install", "--system", "--sysroot", t.at, *a],
-         lambda t, *a: ["install", *a, "--sysroot", t.at + "/", "--profile", "default"]]
+         lambda t, *a: ["install", *a, "--sysroot", t.at + "/", "--profile", "default"],
+         lambda t, *a: ["bootstrap", t.at, *a]]
 
 
 class World:
@@ -207,13 +208,13 @@ def same_as_inside(w):
             # Each target has another name, and the JSON names it.
             plain = [(code, text.replace(b',"sysroot":"' + t.at.encode() + b'"', b"").replace(
                 b"; system root: " + t.at.encode(), b"")) for t, (code, text) in zip(targets, got)]
-            assert plain[0] == plain[1] == plain[2], (step, plain)
+            assert all(p == plain[0] for p in plain), (step, plain)
             if status == 0:
                 assert all((t.at.encode() in text) for t, (_, text) in zip(targets, got)), (step, got)
             if status != 2:
                 assert answer(inner, spam("install", *step, *tail, status=status, inside=inner.path)) == plain[0], step
         states = [t.normal() for t in (*targets, inner)]
-        assert states[0] == states[1] == states[2] == states[3], step
+        assert all(s == states[0] for s in states), step
     assert targets[0].names() == {("hello", "1.0.0", "explicit"), ("hello", "2.0.0", "explicit"), ("wants", "1.0.0", "explicit"),
                                   ("extra", "1.0.0", "dependency"), ("libgreet", "1.0.0", "dependency")}
     assert targets[0].link("tree/bin/hello") == f"/var/lib/spam/store/{digest(w.two)}/root/bin/hello"

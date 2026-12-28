@@ -49,6 +49,35 @@ pub fn run(c: &mut Checks) {
     ] {
         c.check(validate(line) == Ok(()), &format!("sysroot: accepted: {}: {:?}", line, validate(line)));
     }
+    // The other spelling (spam-002).
+    for line in [
+        "bootstrap /mnt x",
+        "bootstrap /mnt/ x@1 --system --profile work --dry-run --json",
+        "--json bootstrap --verbose /mnt --binary x --with-optional --yes",
+        "bootstrap /mnt ./x.slpkg --with ./y.slpkg --key ./k",
+        "bootstrap -- /mnt x",
+    ] {
+        c.check(validate(line) == Ok(()), &format!("sysroot: accepted: {}: {:?}", line, validate(line)));
+    }
+    for (line, why) in [
+        ("bootstrap", "bootstrap needs DIR REQUEST"),
+        ("bootstrap --json", "bootstrap needs DIR REQUEST"),
+        ("bootstrap /mnt", "wrong number of arguments"),
+        ("bootstrap /mnt x y", "too many arguments"),
+        ("bootstrap x /mnt", "absolute path"),
+        ("bootstrap / x", "running system"),
+        ("bootstrap /mnt x --sysroot /mnt", "--sysroot does not apply"),
+        ("--sysroot /mnt bootstrap /mnt x", "--sysroot does not apply"),
+        ("bootstrap /mnt x --root /s", "cannot be combined"),
+        ("bootstrap /mnt x --user", "--user does not apply"),
+        ("bootstrap /mnt --build x --sign-key k", "never builds a recipe as root"),
+        ("bootstrap /mnt x --key k", "--key needs a local archive"),
+        ("bootstrap /mnt ./x.slpkg", "local install requires --key"),
+        ("bootstrap /mnt x --forget", "--forget is only valid"),
+    ] {
+        let got = validate(line);
+        c.check(got.as_ref().is_err_and(|m| m.contains(why)), &format!("sysroot: refused: {}: {:?}", line, got));
+    }
     for (line, why) in [
         ("--sysroot", "requires a value"),
         ("--sysroot --json list", "requires a value"),

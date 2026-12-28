@@ -82,6 +82,8 @@ use Names::{Installed, Nothing, Profiles, Repositories};
 /// Every command of `spam`, in the order `spam completion` offers them.
 pub const COMMANDS: &[Command] = &[
     command("install", TARGET, &["--profile", "--dry-run", "--key", "--with", "--with-optional"], Nothing),
+    // `--sysroot DIR install REQUEST` (spam-002): DIR is a directory.
+    command("bootstrap", &["--system", "--json", "--verbose"], &["--profile", "--dry-run", "--key", "--with", "--with-optional"], Nothing),
     command("remove", STATE, PD, Installed),
     command("autoremove", STATE, PD, Nothing),
     command("list", TARGET, &["--profile", "--explicit", "--dependencies"], Installed),
@@ -225,6 +227,11 @@ fn find(positional: &[&str]) -> Option<(&'static Command, usize)> {
     COMMANDS.iter().find(|c| c.words == first).map(|c| (c, 1))
 }
 
+/// Whether `c` takes an install's request and options.
+fn installs(c: &Command) -> bool {
+    matches!(c.words, "install" | "bootstrap")
+}
+
 /// Whether `first` has subcommands (`repo`, `profile`, `key`, …; `config` is
 /// also a command of its own).
 fn group(first: &str) -> bool {
@@ -271,9 +278,11 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
                 .filter(|o| !(c.words == "build" && **o == "--profile" && !line.install))
                 // `--sysroot` is the target; the parser refuses a second one.
                 .filter(|o| !(line.sysroot.is_some() && matches!(**o, "--user" | "--root")))
-                .filter(|o| !(c.words == "install" && line.binary && matches!(**o, "--with" | "--key")))
-                .chain(["--binary", "--build"].iter().filter(|o| !(line.sysroot.is_some() && **o == "--build")).filter(|_| c.words == "install" && !line.binary && !line.local
-                    && !line.positional.get(1).is_some_and(|p| p.contains('/') || p.ends_with(".slpkg"))))
+                .filter(|o| !(installs(c) && line.binary && matches!(**o, "--with" | "--key")))
+                .chain(["--binary", "--build"].iter()
+                    .filter(|o| **o == "--binary" || c.words == "install" && line.sysroot.is_none())
+                    .filter(|_| installs(c) && !line.binary && !line.local
+                    && !line.positional.get(if c.words == "install" { 1 } else { 2 }).is_some_and(|p| p.contains('/') || p.ends_with(".slpkg"))))
                 .map(|s| s.to_string())
                 .collect(),
             (None, false) => Vec::new(),

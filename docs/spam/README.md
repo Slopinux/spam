@@ -714,7 +714,7 @@ looks at the profile and decides everything under it (exists, database, audit,
 package count, `--yes`), so a concurrent install into a profile that looked empty
 either gets `busy` or makes the removal need `--yes` (PR #110 review).
 
-### Another system's root: `--sysroot DIR` (spam-001)
+### Another system's root: `--sysroot DIR` (spam-001) and `spam bootstrap` (spam-002)
 
 Root can manage the system scope of a system that is not running, for example of a new disk
 mounted at `/mnt`:
@@ -726,7 +726,20 @@ spam --sysroot /mnt install slopsh
 spam --sysroot /mnt verify slopsh
 ```
 
-It is the same command on another system scope: the same planner, checks, transaction and exit
+`spam bootstrap DIR REQUEST` is another spelling of `spam --sysroot DIR install REQUEST`, for filling a
+new system. These three do the same, on an empty root and on one that has packages:
+
+```sh
+spam bootstrap /mnt slopsh
+spam --sysroot /mnt install slopsh
+spam install --system --sysroot /mnt slopsh
+```
+
+`bootstrap` takes one request, `NAME[@SPEC]` or `FILE.slpkg`, and every option that `install` takes with
+`--sysroot`. It installs packages and nothing else: it makes no filesystem, adds no repository, chooses
+no base packages of its own and does not make a disk bootable.
+
+`--sysroot` is the same command on another system scope: the same planner, checks, transaction and exit
 statuses. Two things differ:
 
 - **Where files are.** SPAM opens `/mnt/var/lib/spam`, but the links in `tree/` and `aliases/` say
