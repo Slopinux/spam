@@ -1,10 +1,9 @@
 # What sdk/component.mk has to know about spam.
 
 # The version of the next release. `spam --version` prints it too, from spam/src/cli.rs: raise
-# both. version-test compares them, also before a release. 0.1.0 was published from
-# Slopinux/slopinux, so the first release here is 0.1.1. There are no RELEASE_SOURCES, because
+# both. version-test compares them, also before a release. There are no RELEASE_SOURCES, because
 # Slopinux has no Rust compiler to build a recipe with (D-167).
-RELEASE_VERSION  := 0.1.1
+RELEASE_VERSION  := 0.2.0
 RELEASE_PROGRAMS := spam
 UBSAN_PROGRAMS   := spam-https-test-ubsan
 
