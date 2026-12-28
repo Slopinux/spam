@@ -303,6 +303,27 @@ def other_commands(w):
         assert e["code"] == "modified", e
 
 
+def completion(w):
+    """Both spellings offer the profiles of the target, never the live system's."""
+    t = Target()
+    w.add("--sysroot", t.at)
+    value("--sysroot", t.at, "install", "extra")
+    t.become_live()
+    value("profile", "create", "targetonly", inside=t.path)
+
+    def offered(*words):
+        r = spam("completion", *words, "")
+        assert r.stderr == b"", (words, r)
+        return r.stdout.decode().split()
+    assert offered("install", "--profile") == ["default", "liveonly"]
+    for place, want in [(t.at, ["default", "targetonly"]), ("/absent", []), ("relative", []), ("/", []), ("/targets/../targets", [])]:
+        for words in (["--sysroot", place, "install"], ["bootstrap", place], ["bootstrap", place, "extra"]):
+            assert offered(*words, "--profile") == want, (words, want)
+    for words in (["bootstrap"], ["--sysroot", t.at, "bootstrap"], ["bootstrap", t.at, "--sysroot", t.at],
+                  ["bootstrap", t.at, "--root", "/var/lib/spam"], ["bootstrap", t.at, "--user"]):
+        assert offered(*words, "--profile") == [], words
+
+
 def lock_and_configuration(w):
     """The target has its own lock, and the live system's configuration file is
     not used for it (with --root neither)."""
@@ -442,9 +463,11 @@ def main():
     # the targets need. Neither may be used for them, and nothing there changes.
     w.add()
     value("install", "libgreet")
+    value("profile", "create", "liveonly")
     before = snapshot(live / "var")
     same_as_inside(w)
     other_commands(w)
+    completion(w)
     lock_and_configuration(w)
     refusals(w)
     counts = interrupted(w)

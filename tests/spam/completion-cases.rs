@@ -358,6 +358,25 @@ fn positions(c: &mut Checks) {
     );
     c.check(offered(&["bootstrap", "/mnt", "./x"], "--b") == list(&[]), "completion: bootstrap of an archive has no --binary");
     c.check(offered(&["bootstrap", "/mnt", "--binary"], "--w") == list(&["--with-optional"]), "completion: bootstrap --binary");
+    // The profiles are those of the system at DIR, never of the running one.
+    for before in [
+        &["bootstrap", "/mnt", "--profile"][..],
+        &["bootstrap", "/mnt", "hello", "--profile"],
+        &["bootstrap", "--dry-run", "--", "/mnt"],
+        &["--sysroot", "/mnt", "install", "--profile"],
+    ] {
+        let want: &[&str] = if before.contains(&"--") { &[] } else { &["default", "scope-d-mnt-none", "work"] };
+        c.check(offered(before, "") == list(want), &format!("completion: profiles of the system at DIR: {:?}", before));
+    }
+    c.check(offered(&["bootstrap", "--system", "/mnt", "--profile"], "scope") == list(&["scope-s-mnt-none"]), "completion: bootstrap --system");
+    for before in [
+        &["bootstrap", "--profile"][..],
+        &["--sysroot", "/mnt", "bootstrap", "--profile"],
+        &["--sysroot", "/mnt", "bootstrap", "/mnt", "--profile"],
+        &["bootstrap", "/mnt", "--sysroot", "/srv", "--profile"],
+    ] {
+        c.check(offered(before, "").is_empty(), &format!("completion: no profiles without one DIR: {:?}", before));
+    }
     c.check(offered(&["repo", "sign", "/d"], "--r") == list(&["--root-sha256"]), "completion: publisher options");
     c.check(offered(&["repo", "sign"], "--u") == list(&[]), "completion: no scope options for publishers");
     c.check(offered(&["repo"], "--") == list(&[]), "completion: no options before the subcommand");

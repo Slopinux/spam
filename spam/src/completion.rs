@@ -180,6 +180,16 @@ impl Line<'_> {
     fn allows(&self, c: &Command) -> bool {
         self.sysroot.is_none() || c.common.contains(&"--sysroot")
     }
+    /// The other system's root that the words name: `--sysroot DIR` or the DIR
+    /// of `bootstrap DIR` (spam-002). Err when `bootstrap` has no DIR yet, or
+    /// both name one: then no system's names fit.
+    fn place(&self) -> Result<Option<&str>, ()> {
+        match (self.positional.first(), self.positional.get(1), self.sysroot) {
+            (Some(&"bootstrap"), Some(dir), None) => Ok(Some(dir)),
+            (Some(&"bootstrap"), _, _) => Err(()),
+            (_, _, given) => Ok(given),
+        }
+    }
 }
 
 fn walk<'a>(words: &[&'a str]) -> Line<'a> {
@@ -252,16 +262,17 @@ fn subcommands<'a>(line: &'a Line, first: &'a str) -> impl Iterator<Item = Strin
 /// `names` reads the local state's names of one kind.
 pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) -> Vec<String>) -> Vec<String> {
     let line = walk(before);
+    let place = line.place();
     let scope = Scope {
         user: line.user,
         system: line.system,
         root: line.root.map(str::to_string),
-        sysroot: line.sysroot.map(str::to_string),
+        sysroot: place.unwrap_or(None).map(str::to_string),
         profile: line.profile.map(str::to_string),
     };
     let found = find(&line.positional).filter(|(c, _)| line.allows(c));
     let mut out: Vec<String> = match line.value_of {
-        Some("--profile") => names(Names::Profiles, &scope),
+        Some("--profile") if place.is_ok() => names(Names::Profiles, &scope),
         Some(_) => Vec::new(),
         None if current.starts_with('-') && !line.dashdash => match (found, line.positional.is_empty()) {
             (_, true) => FIRST.iter().map(|s| s.to_string()).collect(),
