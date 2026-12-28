@@ -2,7 +2,7 @@
 
 .PHONY: httpfixture-test spam-unit-run spam-fuzz-run spam-unit-initramfs run-test-spam-unit \
     clippy-spam-library spam-https-run spam-http-run spam-archive-run spam-build-run \
-    spam-https-repo-run spam-http-repo-run spam-config-run spam-core-run spam-package-run \
+    spam-https-repo-run spam-http-repo-run spam-config-run spam-core-run spam-sysroot-run spam-package-run \
     spam-codec-run spam-core-initramfs run-test-spam-core spam-sandbox-run \
     spam-sandbox-initramfs run-test-spam-sandbox spam-build-initramfs run-test-spam-build \
     spam-repo-initramfs run-test-spam-repo spam-publish-initramfs run-test-spam-publish \
@@ -18,7 +18,7 @@ ALL_TARGETS += $(BUILD)/.audit-spam-unit $(BUILD)/.audit-spam-fuzz $(BUILD)/.aud
     $(BUILD)/.audit-spam-sandbox-test $(BUILD)/.audit-spam-sandbox-selftest \
     $(SANDBOX_PROBE_AUDIT) $(BUILD)/.audit-spam-archive $(BUILD)/.audit-spam-build-fixture \
     $(BUILD)/.audit-spam-build-selftest
-CHECK_TARGETS += spam-unit-run spam-fuzz-run spam-codec-run spam-package-run spam-core-run \
+CHECK_TARGETS += spam-unit-run spam-fuzz-run spam-codec-run spam-package-run spam-core-run spam-sysroot-run \
     spam-core-initramfs spam-unit-initramfs spam-repo-initramfs run-test-spam-repo \
     spam-publish-initramfs run-test-spam-publish spam-http-initramfs spam-https-initramfs \
     spam-http-repo-run spam-https-repo-run spam-config-run httpfixture-test spam-sandbox-run \
@@ -118,6 +118,10 @@ spam-config-run: $(BUILD)/.audit-spam $(BUILD)/.audit-spam-fault
 
 spam-core-run: $(BUILD)/.audit-spam $(BUILD)/.audit-spam-fault $(BUILD)/.audit-spam-core-fixture $(BUILD)/.audit-spam-repo-fixture $(SLOPHELLO_AUDIT)
 	@BUILD="$(BUILD)" $(PYTHON) scripts/tests/spam-core-test.py
+
+# --sysroot (spam-001): spam as root of a small live system, in a user namespace.
+spam-sysroot-run: $(BUILD)/.audit-spam $(BUILD)/.audit-spam-fault $(BUILD)/.audit-spam-core-fixture $(BUILD)/.audit-spam-repo-fixture $(SLOPHELLO_AUDIT)
+	@BUILD="$(BUILD)" $(PYTHON) scripts/tests/spam-sysroot-test.py
 
 spam-package-run: $(BUILD)/.audit-spam-package
 	@BUILD="$(BUILD)" $(PYTHON) scripts/tests/spam-package-test.py

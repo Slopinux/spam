@@ -85,6 +85,9 @@ pub struct Target {
     /// The system scope's own `/var/lib/spam` (not an explicit `--root`): its
     /// path must be searchable by every user, since it is on every PATH.
     pub public: bool,
+    /// `--sysroot` (normalised): the root of the system whose scope this is, when
+    /// it is not the running one. `state` is then below it.
+    pub sysroot: Option<String>,
 }
 
 /// The state path as stored and linked: absolute, single slashes, no trailing one.
@@ -128,14 +131,31 @@ impl Target {
             state,
             profile: String::from(profile),
             bin,
+            sysroot: None,
         })
+    }
+    /// The system scope of the system whose root is mounted at `sysroot`
+    /// (normalised, `sysroot::path`; spam-001).
+    pub fn beneath(sysroot: &str, profile: &str) -> Result<Self> {
+        let state = format!("{}{}", sysroot, SYSTEM_STATE);
+        let mut target = Self::new(Kind::System, Some(&state), profile, None)?;
+        target.sysroot = Some(String::from(sysroot));
+        Ok(target)
     }
     pub fn policy(&self) -> Policy {
         self.kind.policy()
     }
-    /// The normalised state path: the text store links are built from.
+    /// The normalised state path, as this system reaches it: for messages.
     pub fn shown_state(&self) -> String {
         normal(&self.state)
+    }
+    /// The state path the links in the store's trees are built from: where the
+    /// state is when its system runs, so without `--sysroot`.
+    pub fn link_state(&self) -> String {
+        match self.sysroot {
+            Some(_) => String::from(SYSTEM_STATE),
+            None => self.shown_state(),
+        }
     }
     /// The normalised profile directory.
     pub fn shown_profile(&self) -> String {

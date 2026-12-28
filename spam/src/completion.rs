@@ -6,7 +6,7 @@
 //! Candidates are the commands, subcommands and options below and, read from
 //! the local state without its lock, the installed package names, the profile
 //! names and the repository names of the scope the earlier words select
-//! (`--user`, `--system`, `--root DIR`, `--profile NAME`). Nothing is created,
+//! (`--user`, `--system`, `--root DIR`, `--sysroot DIR`, `--profile NAME`). Nothing is created,
 //! locked, repaired or downloaded; a state that cannot be read contributes no
 //! names. An empty answer means "SPAM has nothing to offer here"; slopsh then
 //! completes file names, which is what file and directory operands need.
@@ -18,7 +18,7 @@
 use crate::{
     fs, repos,
     scope::{self, Target},
-    store,
+    store, sysroot,
 };
 use alloc::{
     format,
@@ -54,15 +54,17 @@ pub struct Command {
 
 /// Options of every command that uses SPAM's state.
 pub const STATE: &[&str] = &["--user", "--system", "--root", "--json", "--verbose"];
+/// `STATE` for the commands that also work on another system's root (spam-001).
+pub const TARGET: &[&str] = &["--user", "--system", "--root", "--sysroot", "--json", "--verbose"];
 /// Options of `build`, which writes and so refuses the system scope (D-112).
 pub const BUILD_STATE: &[&str] = &["--user", "--root", "--json", "--verbose"];
 /// Options of every publisher command (D-116: no scope, profile or state).
 pub const PUBLISHER: &[&str] = &["--json", "--verbose"];
 /// Options offered before the command word.
-pub const FIRST: &[&str] = &["--help", "--version", "--user", "--system", "--root", "--profile", "--json", "--verbose"];
+pub const FIRST: &[&str] = &["--help", "--version", "--user", "--system", "--root", "--sysroot", "--profile", "--json", "--verbose"];
 /// Options whose value is the next word.
 pub const VALUE_OPTIONS: &[&str] = &[
-    "--root", "--key", "--profile", "--with", "--root-sha256", "--mirror", "--ca", "--name", "--role-key",
+    "--root", "--sysroot", "--key", "--profile", "--with", "--root-sha256", "--mirror", "--ca", "--name", "--role-key",
     "--threshold", "--expires", "--signing-key", "--publisher-key", "--role", "--old", "--new", "--reason",
     "--sign-key", "--output", "--option", "--time-limit",
 ];
@@ -79,16 +81,16 @@ use Names::{Installed, Nothing, Profiles, Repositories};
 
 /// Every command of `spam`, in the order `spam completion` offers them.
 pub const COMMANDS: &[Command] = &[
-    command("install", STATE, &["--profile", "--dry-run", "--key", "--with", "--with-optional"], Nothing),
+    command("install", TARGET, &["--profile", "--dry-run", "--key", "--with", "--with-optional"], Nothing),
     command("remove", STATE, PD, Installed),
     command("autoremove", STATE, PD, Nothing),
-    command("list", STATE, &["--profile", "--explicit", "--dependencies"], Installed),
+    command("list", TARGET, &["--profile", "--explicit", "--dependencies"], Installed),
     command("info", STATE, P, Installed),
     command("fetch-recipe", STATE, &["--output"], Nothing),
     command("files", STATE, P, Installed),
     command("owns", STATE, P, Nothing),
-    command("verify", STATE, P, Installed),
-    command("check", STATE, P, Nothing),
+    command("verify", TARGET, P, Installed),
+    command("check", TARGET, P, Nothing),
     command("mark-explicit", STATE, PD, Installed),
     command("mark-dependency", STATE, PD, Installed),
     command("protect", STATE, PD, Installed),
@@ -104,13 +106,13 @@ pub const COMMANDS: &[Command] = &[
     command("profile list", STATE, &[], Nothing),
     command("profile create", STATE, &["--dry-run"], Nothing),
     command("profile remove", STATE, &["--dry-run", "--yes"], Profiles),
-    command("repo list", STATE, &[], Nothing),
-    command("repo add", STATE, &["--root-sha256", "--mirror", "--ca"], Nothing),
-    command("repo remove", STATE, &["--forget"], Repositories),
+    command("repo list", TARGET, &[], Nothing),
+    command("repo add", TARGET, &["--root-sha256", "--mirror", "--ca"], Nothing),
+    command("repo remove", TARGET, &["--forget"], Repositories),
     command("repo set-mirrors", STATE, &["--mirror"], Repositories),
     command("repo set-ca", STATE, &[], Repositories),
-    command("repo update", STATE, &[], Repositories),
-    command("update", STATE, &[], Repositories),
+    command("repo update", TARGET, &[], Repositories),
+    command("update", TARGET, &[], Repositories),
     command("search", STATE, &[], Nothing),
     // Stage 8 #12 parts 1–5 and 7 (D-131, D-134, D-135, D-132, D-136, D-138).
     command("history", STATE, P, Nothing),
@@ -119,10 +121,10 @@ pub const COMMANDS: &[Command] = &[
     command("clean", STATE, &["--profile", "--dry-run", "--yes"], Nothing),
     command("outdated", STATE, P, Nothing),
     command("upgrade", STATE, PD, Installed),
-    command("lock", STATE, PD, Nothing),
+    command("lock", TARGET, PD, Nothing),
     command("unlock", STATE, PD, Nothing),
     command("export", STATE, P, Nothing),
-    command("import", STATE, PD, Nothing),
+    command("import", TARGET, PD, Nothing),
     command("config", STATE, &[], Nothing),
     command("config set", SCOPE, &[], Nothing),
     command("doctor", STATE, &["--fix", "--yes"], Nothing),
@@ -168,7 +170,14 @@ struct Line<'a> {
     binary: bool,
     local: bool,
     root: Option<&'a str>,
+    sysroot: Option<&'a str>,
     profile: Option<&'a str>,
+}
+impl Line<'_> {
+    /// Whether the words so far allow `c`: `--sysroot` only a command that has it.
+    fn allows(&self, c: &Command) -> bool {
+        self.sysroot.is_none() || c.common.contains(&"--sysroot")
+    }
 }
 
 fn walk<'a>(words: &[&'a str]) -> Line<'a> {
@@ -177,6 +186,7 @@ fn walk<'a>(words: &[&'a str]) -> Line<'a> {
         if let Some(option) = line.value_of.take() {
             match option {
                 "--root" => line.root = Some(word),
+                "--sysroot" => line.sysroot = Some(word),
                 "--profile" => line.profile = Some(word),
                 _ => {}
             }
@@ -221,10 +231,11 @@ fn group(first: &str) -> bool {
     COMMANDS.iter().any(|c| c.words.split_once(' ').is_some_and(|(g, _)| g == first))
 }
 
-/// The subcommands of the group word `first`.
-fn subcommands(first: &str) -> impl Iterator<Item = String> + '_ {
+/// The subcommands of the group word `first` that `line` allows.
+fn subcommands<'a>(line: &'a Line, first: &'a str) -> impl Iterator<Item = String> + 'a {
     COMMANDS
         .iter()
+        .filter(|c| line.allows(c))
         .filter_map(|c| c.words.split_once(' '))
         .filter(move |(g, _)| *g == first)
         .map(|(_, sub)| sub.to_string())
@@ -238,9 +249,10 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
         user: line.user,
         system: line.system,
         root: line.root.map(str::to_string),
+        sysroot: line.sysroot.map(str::to_string),
         profile: line.profile.map(str::to_string),
     };
-    let found = find(&line.positional);
+    let found = find(&line.positional).filter(|(c, _)| line.allows(c));
     let mut out: Vec<String> = match line.value_of {
         Some("--profile") => names(Names::Profiles, &scope),
         Some(_) => Vec::new(),
@@ -257,8 +269,10 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
                 .chain(c.options)
                 // The parser refuses `build --profile` without `--install`.
                 .filter(|o| !(c.words == "build" && **o == "--profile" && !line.install))
+                // `--sysroot` is the target; the parser refuses a second one.
+                .filter(|o| !(line.sysroot.is_some() && matches!(**o, "--user" | "--root")))
                 .filter(|o| !(c.words == "install" && line.binary && matches!(**o, "--with" | "--key")))
-                .chain(["--binary", "--build"].iter().filter(|_| c.words == "install" && !line.binary && !line.local
+                .chain(["--binary", "--build"].iter().filter(|o| !(line.sysroot.is_some() && **o == "--build")).filter(|_| c.words == "install" && !line.binary && !line.local
                     && !line.positional.get(1).is_some_and(|p| p.contains('/') || p.ends_with(".slpkg"))))
                 .map(|s| s.to_string())
                 .collect(),
@@ -267,7 +281,7 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
         None => match (line.positional.len(), found) {
             (0, _) => {
                 let mut first: Vec<String> = Vec::new();
-                for c in COMMANDS {
+                for c in COMMANDS.iter().filter(|c| line.allows(c)) {
                     let word = c.words.split(' ').next().unwrap_or(c.words);
                     if !first.iter().any(|w| w == word) {
                         first.push(word.to_string());
@@ -275,7 +289,7 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
                 }
                 first
             }
-            (1, None) if group(line.positional[0]) => subcommands(line.positional[0]).collect(),
+            (1, None) if group(line.positional[0]) => subcommands(&line, line.positional[0]).collect(),
             (n, Some((c, words))) if n == words => {
                 let mut offered = names(c.operand, &scope);
                 if matches!(c.words, "profile remove" | "env shell") {
@@ -283,7 +297,7 @@ pub fn candidates(before: &[&str], current: &str, names: &dyn Fn(Names, &Scope) 
                     offered.retain(|name| name != scope::DEFAULT);
                 }
                 if words == 1 && group(c.words) {
-                    offered.extend(subcommands(c.words));
+                    offered.extend(subcommands(&line, c.words));
                 }
                 offered
             }
@@ -307,18 +321,28 @@ pub struct Scope {
     pub user: bool,
     pub system: bool,
     pub root: Option<String>,
+    pub sysroot: Option<String>,
     pub profile: Option<String>,
 }
 
 /// The names of the local state, read without the state lock. Every failure
 /// (no HOME, no state, an unsafe or damaged file) gives no names.
 pub fn local_names(kind: Names, scope: &Scope) -> Vec<String> {
-    let Ok(kind_of_scope) = scope::select(fs::uid(), scope.user, scope.system, true) else {
-        return Vec::new();
-    };
     let profile = scope.profile.as_deref().unwrap_or(scope::DEFAULT);
-    let home = fs::environment("HOME");
-    let Ok(target) = Target::new(kind_of_scope, scope.root.as_deref(), profile, home.as_deref()) else {
+    let target = match &scope.sysroot {
+        // As the commands: only root, and no other target beside it.
+        Some(path) => match sysroot::path(path) {
+            Ok(path) if fs::uid() == 0 && !scope.user && scope.root.is_none() => Target::beneath(&path, profile),
+            _ => return Vec::new(),
+        },
+        None => {
+            let Ok(kind_of_scope) = scope::select(fs::uid(), scope.user, scope.system, true) else {
+                return Vec::new();
+            };
+            Target::new(kind_of_scope, scope.root.as_deref(), profile, fs::environment("HOME").as_deref())
+        }
+    };
+    let Ok(target) = target else {
         return Vec::new();
     };
     match kind {
@@ -334,7 +358,7 @@ pub fn local_names(kind: Names, scope: &Scope) -> Vec<String> {
 /// (D-093 answer I; a published generation never changes).
 fn installed(target: &Target) -> fs::Result<Vec<String>> {
     let policy = target.policy();
-    let Some(root) = store::open_root(&target.state, policy, false, target.public)? else {
+    let Some(root) = store::open_target(target, false)? else {
         return Ok(Vec::new());
     };
     let profiles = root.managed_dir("profiles", false, policy)?;
@@ -348,7 +372,7 @@ fn installed(target: &Target) -> fs::Result<Vec<String>> {
 fn profiles(target: &Target) -> fs::Result<Vec<String>> {
     let mut names = alloc::vec![scope::DEFAULT.to_string()];
     let policy = target.policy();
-    let Some(root) = store::open_root(&target.state, policy, false, target.public)? else {
+    let Some(root) = store::open_target(target, false)? else {
         return Ok(names);
     };
     let profiles = match root.managed_dir("profiles", false, policy) {
@@ -363,7 +387,7 @@ fn profiles(target: &Target) -> fs::Result<Vec<String>> {
 /// The configured repository names of the target's scope.
 fn repositories(target: &Target) -> fs::Result<Vec<String>> {
     let policy = target.policy();
-    let Some(root) = store::open_root(&target.state, policy, false, target.public)? else {
+    let Some(root) = store::open_target(target, false)? else {
         return Ok(Vec::new());
     };
     let list = repos::Repos::open(&root, &target.shown_state(), policy, false)?.list;

@@ -1,7 +1,7 @@
 # SPAM decisions
 
-Decisions that apply only to SPAM. Numbers are shared with every other
-decision file; the rules and the index of all decisions are in
+Decisions that apply only to SPAM. New ones are numbered `spam-NNN`. The older `D-NNN` numbers
+are shared with every other decision file; the rules and the index of those are in
 [docs/DECISIONS.md](https://github.com/Slopinux/slopinux/blob/main/docs/DECISIONS.md).
 
 ---
@@ -6610,3 +6610,28 @@ raised, its exit status and its class are unchanged. Host case
 - **Trade-off:** key generation now needs `O_TMPFILE` and hard links in the key's
   directory, and fails without them. Leftovers of older versions are not repaired;
   they still give `exists`.
+
+## spam-001 — `--sysroot DIR`: the system scope of a mounted system
+
+- **Date:** 2026-12-28 · **Status:** implemented (Slopinux/slopinux#580, first step).
+- **Problem:** an installer, or a person with a live medium, has to install packages into a disk
+  that is mounted somewhere. `--root /mnt/var/lib/spam` cannot do it: the links in the trees are
+  built from the state path, so they would say `/mnt/…` and break when the disk is `/`.
+- **Decision:** `--sysroot DIR` selects the system scope of the system at DIR. A target now has two
+  paths: where its state is opened, and what its links say. Without the option they are the same.
+  One function opens the state for every command, and for a `--sysroot` it also checks DIR. The
+  behaviour and the refusals are in README.md.
+- **Comparing directories:** a bind mount or a second mount gives the running system's directories
+  another name, so names are not enough. SPAM compares device and inode numbers of every directory
+  on the way with those of `/` and of its own state, and refuses a match. It compares only the
+  directories that it uses itself; root can still build a mount deeper inside a profile that is
+  not noticed.
+- **The commands** are the ones that #580 lists. The others are refused by name instead of quietly
+  acting on the running system. Each can be added when it is tested on such a target.
+- **No warning when nothing is mounted at DIR.** A plain directory is a valid root, for example for a
+  container, and a mount cannot be told from a directory in every case. The installer mounts the
+  disk itself.
+- **No configuration file is read**, as with `--root`. The settings are download time limits of the
+  running system; the target's own file is not used either, since it may not exist yet.
+- **Tests:** `spam-sysroot-run` compares each target with one that SPAM filled from the inside;
+  `run-test-spam-repo` uses real mounts.

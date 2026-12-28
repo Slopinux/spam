@@ -118,7 +118,7 @@ pub fn run(target: &Target, apply: bool, hook: Hook) -> Result<Report> {
             "the system scope can only be repaired by root".to_string(),
         ));
     }
-    let root = match store::open_root(&target.state, policy, false, target.public) {
+    let root = match store::open_target(target, false) {
         Ok(Some(root)) => root,
         // No state directory: nothing installed, nothing configured.
         Ok(None) => return Ok(r),

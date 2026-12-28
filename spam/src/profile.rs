@@ -39,7 +39,7 @@ fn with(target: &Target, name: &str) -> Target {
 /// Every profile of the scope, sorted, `default` always included.
 pub fn list(target: &Target) -> Result<Vec<Summary>> {
     let mut out = Vec::new();
-    let names = match store::open_root(&target.state, target.policy(), false, target.public)? {
+    let names = match store::open_target(target, false)? {
         None => Vec::new(),
         Some(root) => match root.dir("profiles") {
             Err(Error::Io(ffi::ENOENT)) => Vec::new(),
@@ -92,14 +92,14 @@ pub fn create(target: &Target, name: &str, dry: bool, hook: Hook) -> Result<bool
     }
     let policy = target.policy();
     if dry {
-        if let Some(root) = store::open_root(&target.state, policy, false, target.public)? {
+        if let Some(root) = store::open_target(target, false)? {
             if store::presence(&root, name)? != Presence::Absent {
                 return Err(Error::Exists(name.to_string()));
             }
         }
         return Ok(false);
     }
-    let root = store::open_root(&target.state, policy, true, target.public)?
+    let root = store::open_target(target, true)?
         .ok_or(Error::Invalid("state directory"))?;
     let _lock = store::lock(&root, true)?;
     let profiles = root.managed_dir("profiles", true, policy)?;
@@ -134,7 +134,7 @@ pub fn remove(target: &Target, name: &str, yes: bool, dry: bool, hook: Hook) -> 
     // Take the scope lock BEFORE looking at the profile and decide everything
     // under it (exists, database, audit, package count): a profile that looked
     // empty must not be retired after another process installed into it.
-    let root = store::open_root(&named.state, policy, false, named.public)?
+    let root = store::open_target(&named, false)?
         .ok_or_else(|| store::no_profile(name))?;
     let lock = match store::lock(&root, false) {
         Err(Error::Io(ffi::ENOENT)) => return Err(store::no_profile(name)),

@@ -25,8 +25,10 @@ pub fn no_fault(_step: &str) -> Result<()> {
     Ok(())
 }
 pub struct Store {
-    /// The normalised state path (store links are built from it).
+    /// The normalised state path, for messages.
     pub path: String,
+    /// The state path the store links are built from (`Target::link_state`).
+    link_state: String,
     pub target: Target,
     pub db: Database,
     root: Fd,
@@ -73,14 +75,26 @@ pub fn normal(path: &str) -> String {
 }
 /// Entries of the state root that only the layout before profiles had (D-093).
 const OLD_LAYOUT: [&str; 3] = ["current", "current.next", "generations"];
-/// Open the state root and refuse the layout of development builds before #8.
-/// A missing root is None unless `create`.
+/// Open the state root of `target` and refuse the layout of development builds
+/// before #8. A missing root is None unless `create`.
+pub fn open_target(target: &Target, create: bool) -> Result<Option<Fd>> {
+    match &target.sysroot {
+        None => open_root(&target.state, target.policy(), create, target.public),
+        Some(sysroot) => match crate::sysroot::open_state(sysroot, create)? {
+            Some(fd) => checked_root(fd, &target.state, target.policy()).map(Some),
+            None => Ok(None),
+        },
+    }
+}
+/// `open_target` for a state directory given by its path.
 pub fn open_root(path: &str, policy: Policy, create: bool, public: bool) -> Result<Option<Fd>> {
-    let root = match fs::absolute_with(path, create, policy, public) {
-        Ok(fd) => fd,
-        Err(Error::Io(ffi::ENOENT)) if !create => return Ok(None),
-        Err(e) => return Err(e),
-    };
+    match fs::absolute_with(path, create, policy, public) {
+        Ok(fd) => checked_root(fd, path, policy).map(Some),
+        Err(Error::Io(ffi::ENOENT)) if !create => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+fn checked_root(root: Fd, path: &str, policy: Policy) -> Result<Fd> {
     let st = root.stat()?;
     if st.st_uid != policy.owner() || !policy.dir_ok(st.st_mode) {
         return Err(Error::Invalid(match policy {
@@ -98,7 +112,7 @@ pub fn open_root(path: &str, policy: Policy, create: bool, public: bool) -> Resu
             Err(e) => return Err(e),
         }
     }
-    Ok(Some(root))
+    Ok(root)
 }
 /// Take the scope-wide state lock (one lock for every profile and the shared
 /// store). Nonblocking: a held lock is `Busy`, never a wait.
@@ -139,7 +153,7 @@ pub fn lock(root: &Fd, create: bool) -> Result<Fd> {
 /// (planning a first install into a missing or inactive profile).
 pub fn peek_record(target: &Target, directory: &str) -> Result<links::Loaded> {
     let empty = Ok(links::Loaded::Read(links::Record::default()));
-    let Some(root) = open_root(&target.state, target.policy(), false, target.public)? else {
+    let Some(root) = open_target(target, false)? else {
         return empty;
     };
     match root.dir("profiles").and_then(|d| d.dir(scope::DEFAULT)) {
@@ -265,7 +279,7 @@ pub fn open_scope(target: &Target, access: Access) -> Result<Opened> {
     let write = access != Access::Read;
     let policy = target.policy();
     let named = target.profile != scope::DEFAULT;
-    let Some(root) = open_root(&target.state, policy, create && !named, target.public)? else {
+    let Some(root) = open_target(target, create && !named)? else {
         return if named {
             Err(no_profile(&target.profile))
         } else {
@@ -305,7 +319,7 @@ pub fn bare_home(target: &Target, root: Option<&Fd>) -> Result<Option<Fd>> {
     let opened;
     let root = match root {
         Some(r) => r,
-        None => match open_root(&target.state, policy, false, target.public)? {
+        None => match open_target(target, false)? {
             Some(r) => {
                 opened = r;
                 &opened
@@ -342,7 +356,7 @@ impl Store {
         let policy = target.policy();
         let named = target.profile != scope::DEFAULT;
         // A named profile is checked before anything can be created.
-        let Some(root) = open_root(&target.state, policy, create && !named, target.public)? else {
+        let Some(root) = open_target(target, create && !named)? else {
             return if named {
                 Err(no_profile(&target.profile))
             } else {
@@ -404,7 +418,8 @@ impl Store {
         // published while this process was opening the lock file.
         let db = load(&home, &generations, policy)?;
         let store = Self {
-            path: normal(&target.state),
+            path: target.shown_state(),
+            link_state: target.link_state(),
             target: target.clone(),
             db,
             root,
@@ -518,8 +533,8 @@ impl Store {
             let profile_shown = self.target.shown_profile();
             let tree_shown = format!("{}/current/tree", profile_shown);
             let aliases_shown = format!("{}/current/aliases", profile_shown);
-            audit_profile(&root, "", &owners, &self.path, self.policy().owner(), &tree_shown)?;
-            aliases::audit(&self.current_aliases()?, &layout, &self.path, &aliases_shown, self.policy())?;
+            audit_profile(&root, "", &owners, &self.link_state, self.policy().owner(), &tree_shown)?;
+            aliases::audit(&self.current_aliases()?, &layout, &self.link_state, &aliases_shown, self.policy())?;
         }
         Ok(())
     }
@@ -540,10 +555,10 @@ impl Store {
         let aliases_shown = format!("{}/current/aliases", self.target.shown_profile());
         for (alias, tree) in &layout.trees {
             if *alias == exact {
-                aliases::audit_tree(&dir, alias, tree, &self.path, &aliases_shown, self.policy())?;
+                aliases::audit_tree(&dir, alias, tree, &self.link_state, &aliases_shown, self.policy())?;
             } else if tree.members.contains(&index) {
                 let root = aliases::open_tree(&dir, alias, self.policy())?;
-                check_paths(&root, p, &self.path, self.policy().owner())
+                check_paths(&root, p, &self.link_state, self.policy().owner())
                     .map_err(|e| aliases::inside(alias, e))?;
             }
         }
@@ -553,7 +568,7 @@ impl Store {
             }
         }
         if self.db.is_default(p) {
-            check_paths(&self.current_tree()?, p, &self.path, self.policy().owner()).map_err(|e| match e {
+            check_paths(&self.current_tree()?, p, &self.link_state, self.policy().owner()).map_err(|e| match e {
                 Error::Dirty(path) => Error::Dirty(format!("{}/current/tree/{}", self.target.shown_profile(), path)),
                 other => other,
             })?;
@@ -601,11 +616,11 @@ impl Store {
         )?;
         hook("database-written")?;
         let tree = generation.mkdir_managed("tree", policy)?;
-        build_tree(&tree, &owners, &self.path)?;
+        build_tree(&tree, &owners, &self.link_state)?;
         hook("tree-written")?;
         tree.sync()?;
         let aliases = generation.mkdir_managed("aliases", policy)?;
-        aliases::build(&aliases, &layout, &self.path, policy, hook)?;
+        aliases::build(&aliases, &layout, &self.link_state, policy, hook)?;
         hook("aliases-written")?;
         generation.sync()?;
         self.generations.sync()?;
@@ -835,7 +850,7 @@ pub fn audit_scope_store(target: &Target, root: Option<&Fd>) -> Result<()> {
     let opened;
     let root = match root {
         Some(fd) => fd,
-        None => match open_root(&target.state, policy, false, target.public)? {
+        None => match open_target(target, false)? {
             Some(fd) => {
                 opened = fd;
                 &opened

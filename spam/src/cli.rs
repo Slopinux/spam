@@ -9,6 +9,7 @@ use crate::{
     json::{self, Json},
     cache_clean, config, doctor, env_shell, package, profile, query, recipe, repo_cli, repo_config, repos,
     scope::{self, Target},
+    sysroot,
     links::{self, LinkSync},
     store::{self, Access, Hook, Store},
     versions::Spec,
@@ -19,7 +20,7 @@ use alloc::{
     vec::Vec,
 };
 use sloplibc::{errln, outln};
-pub const HELP: &str = "usage: spam COMMAND [ARG] [--user|--system] [--profile NAME] [--root DIR] [--key FILE] [--json] [--dry-run]
+pub const HELP: &str = "usage: spam COMMAND [ARG] [--user|--system] [--profile NAME] [--root DIR|--sysroot DIR] [--key FILE] [--json] [--dry-run]
 commands: install FILE.slpkg|NAME[@VERSION], remove NAME[@VERSION], list [NAME],
           info NAME[@VERSION], owns PATH, files NAME[@VERSION], verify NAME[@VERSION],
           check, mark-explicit, mark-dependency, protect, unprotect NAME[@VERSION]
@@ -60,6 +61,9 @@ into ~/.local/bin); root uses the system scope (/var/lib/spam, programs in
 /var/lib/spam/profiles/default/current/tree/bin). --system requires root.
 Each profile has STATE/profiles/NAME/current/tree/ and current/aliases/NAME@VERSION/;
 --profile NAME selects one (default: default). --root DIR selects another state directory.
+--sysroot DIR (root only) selects the system scope of another system whose root is mounted at
+DIR, for example a new disk: its state is DIR/var/lib/spam and works once DIR is /. For install,
+import, list, verify, check, lock --dry-run, update and repo add, remove, list and update.
 Local candidates: --with FILE.slpkg (repeatable); --with-optional enables optional dependencies.
 Dependency commands: deps NAME[@VERSION], rdeps NAME[@VERSION], graph NAME[@VERSION], autoremove.
 Install mode: install --binary NAME[@VERSION] or install --build NAME[@VERSION] --sign-key FILE [build options].
@@ -96,6 +100,8 @@ struct Options {
     sub: Option<String>,
     argument: Option<String>,
     root: Option<String>,
+    /// `--sysroot DIR`: the system scope of the system mounted there (spam-001).
+    sysroot: Option<String>,
     key: Option<String>,
     profile: Option<String>,
     user: bool,
@@ -136,6 +142,7 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         sub: None,
         argument: None,
         root: None,
+        sysroot: None,
         key: None,
         profile: None,
         user: false,
@@ -175,7 +182,7 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         }
         if !positional && text.starts_with('-') {
             match text {
-                "--root" | "--key" | "--profile" | "--with" | "--sign-key" | "--output" | "--option"
+                "--root" | "--sysroot" | "--key" | "--profile" | "--with" | "--sign-key" | "--output" | "--option"
                 | "--time-limit" | "--root-sha256" | "--mirror" | "--ca" => {
                     let value = args
                         .next()
@@ -216,6 +223,7 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
                             }
                         }
                         "--mirror" => o.mirrors.push(value.to_string()),
+                        "--sysroot" => once(&mut o.sysroot)?,
                         "--root" => {
                             if o.root.replace(value.to_string()).is_some() {
                                 return Err("duplicate --root".to_string());
@@ -351,6 +359,7 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         }
         _ => return Err("missing or unknown command".to_string()),
     };
+    sysroot_arguments(&mut o)?;
     if o.user && o.system {
         return Err("--user and --system cannot be combined".to_string());
     }
@@ -457,6 +466,36 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         return Err("--dry-run requires a mutation".to_string());
     }
     Ok(o)
+}
+/// The rules of `--sysroot DIR` (spam-001): it selects the system scope of
+/// another system, so no other target may be named, and only the commands that
+/// were checked to work on such a target accept it.
+fn sysroot_arguments(o: &mut Options) -> core::result::Result<(), String> {
+    let Some(given) = &o.sysroot else {
+        return Ok(());
+    };
+    if o.user {
+        return Err("--sysroot selects the system scope of another system: --user does not apply".to_string());
+    }
+    if o.root.is_some() {
+        return Err("--sysroot DIR names another system's root and --root DIR a state directory: they cannot be combined".to_string());
+    }
+    let path = sysroot::path(given)?;
+    if o.source_install {
+        return Err("--sysroot does not work with install --build: spam never builds a recipe as root".to_string());
+    }
+    let accepted = match o.command.as_str() {
+        "install" | "import" | "list" | "verify" | "check" | "update" => true,
+        "repo" => matches!(o.sub.as_deref(), Some("add" | "remove" | "list" | "update")),
+        "lock" => o.dry,
+        _ => false,
+    };
+    if !accepted {
+        return Err("--sysroot works with install, import, list, verify, check, lock --dry-run, update and repo add, remove, list or update".to_string());
+    }
+    o.system = true;
+    o.sysroot = Some(path);
+    Ok(())
 }
 /// The rules of the repository commands (D-114): names, the directory, the
 /// root metadata SHA-256, and options that do not apply to them.
@@ -636,6 +675,11 @@ fn text(s: &str) -> Json {
     Json::String(s.to_string())
 }
 fn output(o: &Options, value: Json, human: &str) -> Result<()> {
+    // Every JSON object about another system names its root (spam-001).
+    let value = match &o.sysroot {
+        Some(path) => with_field(value, "sysroot", text(path)),
+        None => value,
+    };
     let result = if o.json {
         outln!("{}", json::to_string_terminal(&value))
     } else if human.is_empty() {
@@ -662,6 +706,15 @@ fn read_only(o: &Options) -> bool {
 fn target(o: &Options) -> Result<Target> {
     // Read-only commands may query the system scope as an ordinary user.
     let read_only = read_only(o);
+    if let Some(path) = &o.sysroot {
+        if fs::uid() != 0 {
+            return Err(Error::Permission(
+                "--sysroot requires root, also for a query or a dry run; spam never gains privileges itself (run it as root)"
+                    .to_string(),
+            ));
+        }
+        return Target::beneath(path, o.profile.as_deref().unwrap_or(scope::DEFAULT));
+    }
     let kind = scope::select(fs::uid(), o.user, o.system, read_only).map_err(|r| match r {
         scope::Refusal::Usage(m) => Error::Invalid(m),
         scope::Refusal::Refused(m) => Error::Permission(m.to_string()),
@@ -783,7 +836,8 @@ fn transaction_answer(
     } else {
         "no change".to_string()
     };
-    (value, crate::display::line(&format!("{}; active files: {}", summary, path)))
+    let place = target.sysroot.as_ref().map_or(String::new(), |r| format!("; system root: {}", r));
+    (value, crate::display::line(&format!("{}; active files: {}{}", summary, path, place)))
 }
 /// Add `tls_warnings` (see `transaction_output`) when there are some to add.
 fn with_tls_warnings(value: Json, tls_warnings: Option<&[String]>) -> Json {
@@ -1877,7 +1931,7 @@ fn execute(o: &Options, hook: Hook, runner: Runner) -> Result<()> {
     // Before anything is opened or locked: a file that cannot be used refuses
     // the command, and the configured time limits are in place for it.
     if downloads(o) {
-        config::apply(target.kind, o.root.is_some(), home.as_deref())?;
+        config::apply(target.kind, o.root.is_some() || o.sysroot.is_some(), home.as_deref())?;
     }
     if matches!(o.command.as_str(), "repo" | "update" | "search") {
         return repositories(o, &target, hook);

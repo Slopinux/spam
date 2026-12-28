@@ -45,7 +45,8 @@ fn sample(words: &str) -> Option<Vec<&'static str>> {
         "repo add" => vec!["repo", "add", "name", "https://example.test/r", "--root-sha256", HEX, "--ca", "/c.pem"],
         "repo set-ca" => vec!["repo", "set-ca", "name", "/c.pem"],
         // Stage 8 #12 parts 1–5 and 7, and main's D-130 publisher commands.
-        "history" | "outdated" | "lock" | "unlock" | "clean" | "doctor" | "config" => vec![static_word(words)],
+        "lock" => vec!["lock", "--dry-run"],
+        "history" | "outdated" | "unlock" | "clean" | "doctor" | "config" => vec![static_word(words)],
         "transaction list" => vec!["transaction", "list"],
         "rollback" => vec!["rollback", "g-0123456789abcdef0123456789abcdef"],
         "upgrade" => vec!["upgrade", "pkg"],
@@ -170,6 +171,7 @@ fn table(c: &mut Checks) {
         };
         let parsed = validate(&base);
         c.check(parsed.is_ok(), &format!("completion: sample `{}` is valid: {:?}", base.join(" "), parsed));
+        super::sysroot_cases::every_command(c, entry.words, &base, entry.common.contains(&"--sysroot"));
         for option in entry.common.iter().chain(entry.options) {
             if base.contains(option) {
                 continue;
@@ -212,7 +214,12 @@ fn fake(kind: Names, scope: &Scope) -> Vec<String> {
     let tag = format!(
         "scope-{}-{}-{}",
         if scope.user { "u" } else if scope.system { "s" } else { "d" },
-        scope.root.as_deref().map_or("none", |r| if r == "/state" { "state" } else { "other" }),
+        match (scope.root.as_deref(), scope.sysroot.as_deref()) {
+            (None, None) => "none",
+            (Some("/state"), None) => "state",
+            (None, Some("/mnt")) => "mnt",
+            _ => "other",
+        },
         scope.profile.as_deref().unwrap_or("none"),
     );
     let names: &[&str] = match kind {
@@ -305,8 +312,24 @@ fn positions(c: &mut Checks) {
     c.check(offered(&["install", "--binary"], "--b").is_empty(), "completion: one install mode");
     c.check(offered(&["list"], "--e") == list(&["--explicit"]), "completion: list options");
     c.check(
-        offered(&["repo", "remove"], "--") == list(&["--forget", "--json", "--root", "--system", "--user", "--verbose"]),
+        offered(&["repo", "remove"], "--") == list(&["--forget", "--json", "--root", "--sysroot", "--system", "--user", "--verbose"]),
         "completion: repo remove options",
+    );
+    // `--sysroot` leaves the commands and options that work with it (spam-001).
+    let first = offered(&["--sysroot", "/mnt"], "");
+    c.check(
+        first == list(&["check", "import", "install", "list", "lock", "repo", "update", "verify"]),
+        "completion: the commands for --sysroot",
+    );
+    c.check(offered(&["--sysroot", "/mnt", "repo"], "") == list(&["add", "list", "remove", "update"]), "completion: repo for --sysroot");
+    c.check(offered(&["--sysroot"], "") == list(&[]), "completion: --sysroot names a directory");
+    c.check(offered(&["--sysroot", "/mnt", "verify"], "scope") == list(&["scope-d-mnt-none"]), "completion: names of that system");
+    c.check(offered(&["--sysroot", "/mnt", "remove"], "") == list(&[]), "completion: nothing for a refused command");
+    c.check(
+        offered(&["--sysroot", "/mnt", "install"], "--") == list(&[
+            "--binary", "--dry-run", "--json", "--key", "--profile", "--sysroot", "--system", "--verbose", "--with", "--with-optional",
+        ]),
+        "completion: install options for --sysroot",
     );
     c.check(offered(&["repo", "sign", "/d"], "--r") == list(&["--root-sha256"]), "completion: publisher options");
     c.check(offered(&["repo", "sign"], "--u") == list(&[]), "completion: no scope options for publishers");

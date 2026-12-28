@@ -41,6 +41,8 @@ mod resolver_cases;
 mod versions_cases;
 #[path = "scope-cases.rs"]
 mod scope_cases;
+#[path = "sysroot-cases.rs"]
+mod sysroot_cases;
 #[path = "alias-cases.rs"]
 mod alias_cases;
 #[path = "history-cases.rs"]
@@ -111,6 +113,7 @@ fn spam_unit(_args: sloplibc::args::Args) -> i32 {
     resolver_cases::run(&mut c);
     versions_cases::run(&mut c);
     scope_cases::run(&mut c);
+    sysroot_cases::run(&mut c);
     alias_cases::run(&mut c);
     history_cases::run(&mut c);
     http_cases::run(&mut c);

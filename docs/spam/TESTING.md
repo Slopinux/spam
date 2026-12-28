@@ -2050,6 +2050,27 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   package its repository removed; `spam-unit` checks that completion offers
   `build --profile` only after `--install`.
 
+## Another system's root (`--sysroot`, spam-001)
+
+- `spam-unit` has `sysroot-cases`: the path rule, the target it selects, the accepted and refused
+  command lines, and for every command of the completion table that it offers `--sysroot` exactly
+  when the parser accepts it.
+- `make spam-sysroot-run` (part of `make check`) runs `scripts/tests/spam-sysroot-test.py`. `spam` is
+  root of a small live system in `build/`, entered with `chroot` in a private user namespace. Where
+  a user may not make one, as in the component CI's container, it is a named SKIP. It checks:
+  - the same 17 requests in three spellings, and inside a target by the target's own `spam`: the
+    answers, exit statuses and every file, link and mode are equal, on empty and filled targets;
+  - no file or link names the mount path;
+  - every accepted command, named profiles, the target's own lock, no configuration file;
+  - refused roots: missing, a link, wrong modes, inside the live state, links from the target's
+    directories into the live system. The whole live system, with times and inodes, is unchanged;
+  - an error and a kill at every checkpoint of an install into an empty and a filled target;
+  - the target moved and used as `/`: `check`, `verify`, running a program, `upgrade`, `rollback`.
+- `run-test-spam-repo` (`tests/spam/sysroot-steps.rs`) does in QEMU what needs real root: a new
+  filesystem, the running system's directories bind-mounted into a target or as one, a directory of
+  an ordinary user, then the filesystem mounted elsewhere, entered with `chroot`, upgraded and
+  rolled back.
+
 ## What runs where
 
 In this repository `make check` runs all host suites above, `version-test` (`spam --version` is the version

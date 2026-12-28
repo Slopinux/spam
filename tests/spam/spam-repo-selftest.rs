@@ -6,12 +6,15 @@
 //! it, a second version side by side, switching, removing; nothing outside that
 //! user's home changes. As root: the same repository in the system scope, the
 //! program run by the user through the system profile, and the user refused
-//! every change to the system scope while read-only queries work.
+//! every change to the system scope while read-only queries work. Then
+//! `--sysroot` (spam-001, sysroot-steps.rs).
 #![no_std]
 #![no_main]
 extern crate alloc;
 #[path = "repo-fixture.rs"]
 mod repo_fixture;
+#[path = "sysroot-steps.rs"]
+mod sysroot_steps;
 use alloc::{
     ffi::CString,
     format,
@@ -58,6 +61,12 @@ impl Checks {
 /// Run `program` as `uid` (None: root) with `environment`; with `search`, look
 /// `program` up in that PATH like execvp. Returns the wait status.
 fn spawn(uid: Option<u32>, program: &str, arguments: &[&str], environment: &[&str], search: Option<&str>) -> Result<i32> {
+    spawn_in(None, uid, program, arguments, environment, search)
+}
+
+/// `spawn` with the directory `root` as the program's root.
+fn spawn_in(root: Option<&str>, uid: Option<u32>, program: &str, arguments: &[&str], environment: &[&str], search: Option<&str>) -> Result<i32> {
+    let root = root.map(fs::cstr).transpose()?;
     let mut candidates: Vec<CString> = Vec::new();
     match search {
         Some(path) => {
@@ -82,6 +91,13 @@ fn spawn(uid: Option<u32>, program: &str, arguments: &[&str], environment: &[&st
         return Err(Error::Io(ffi::errno()));
     }
     if pid == 0 {
+        if let Some(root) = &root {
+            // SAFETY: disposable QEMU child; terminated strings, before exec.
+            if unsafe { ffi::chroot(root.as_ptr()) } != 0 || unsafe { ffi::chdir(c"/".as_ptr()) } != 0 {
+                // SAFETY: end only this child.
+                unsafe { ffi::_exit(125) };
+            }
+        }
         if let Some(uid) = uid {
             // SAFETY: disposable QEMU child; group then user, before exec.
             if unsafe { ffi::setgid(uid) } != 0 || unsafe { ffi::setuid(uid) } != 0 {
@@ -408,6 +424,7 @@ fn test(c: &mut Checks) -> Result<()> {
     let digest = repository_files(now)?;
     user(c, &digest)?;
     system(c, &digest)?;
+    sysroot_steps::run(c, &digest)?;
     Ok(())
 }
 
