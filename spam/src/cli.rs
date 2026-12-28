@@ -5,8 +5,9 @@ use crate::{
     build::{self, Runner},
     database::{self, Database, Reason},
     fs::{self, Error, Result},
-    install::{Prepared, Request},
+    install::{Inputs, Prepared, Request},
     json::{self, Json},
+    lockfile::{Lock, Rule, MAX_LOCK},
     cache_clean, config, doctor, env_shell, package, profile, query, recipe, repo_cli, repo_config, repos,
     scope::{self, Target},
     sysroot,
@@ -30,7 +31,8 @@ Updates: outdated (installed packages against the repositories' metadata of the 
           each package came from; old versions go unless pinned, protected or needed).
 Locking: lock (record the profile's exact versions and archive digests in
           STATE/profiles/NAME/lock.json; while it exists, install, upgrade and import
-          use only those), unlock (remove it).
+          use only those), unlock (remove it). install --locked-from FILE takes such a
+          file for this install only: the profile must become exactly what it lists.
 Export: export FILE (the explicitly installed NAME@VERSION list, a new file),
           import FILE (install that list from the repositories into an empty profile).
 Profiles: profile list, profile create NAME, profile remove NAME [--yes].
@@ -103,6 +105,7 @@ struct Options {
     root: Option<String>,
     /// `--sysroot DIR`: the system scope of the system mounted there (spam-001).
     sysroot: Option<String>,
+    locked_from: Option<String>,
     key: Option<String>,
     profile: Option<String>,
     user: bool,
@@ -144,6 +147,7 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         argument: None,
         root: None,
         sysroot: None,
+        locked_from: None,
         key: None,
         profile: None,
         user: false,
@@ -185,7 +189,7 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         }
         if !positional && text.starts_with('-') {
             match text {
-                "--root" | "--sysroot" | "--key" | "--profile" | "--with" | "--sign-key" | "--output" | "--option"
+                "--root" | "--sysroot" | "--key" | "--profile" | "--with" | "--locked-from" | "--sign-key" | "--output" | "--option"
                 | "--time-limit" | "--root-sha256" | "--mirror" | "--ca" => {
                     let value = args
                         .next()
@@ -227,6 +231,7 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
                         }
                         "--mirror" => o.mirrors.push(value.to_string()),
                         "--sysroot" => once(&mut o.sysroot)?,
+                        "--locked-from" => once(&mut o.locked_from)?,
                         "--root" => {
                             if o.root.replace(value.to_string()).is_some() {
                                 return Err("duplicate --root".to_string());
@@ -422,6 +427,9 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
     }
     if o.command != "install" && (!o.candidates.is_empty() || o.optional) {
         return Err("--with and --with-optional require install".to_string());
+    }
+    if o.locked_from.is_some() && (o.command != "install" || o.source_install) {
+        return Err("--locked-from is only valid for install, without --build".to_string());
     }
     if o.command != "install" && o.key.is_some() {
         return Err("--key is only valid for local install".to_string());
@@ -749,16 +757,7 @@ fn target(o: &Options) -> Result<Target> {
 /// with no usable certificate is refused).
 fn read_ca(path: &str) -> Result<repo_cli::CaFile> {
     let refused = |why: String| repos::error("ca", format!("the CA file {} cannot be used: {}", path, why));
-    let bytes = fs::read_external(path, repos::MAX_CA, true).map_err(|e| {
-        refused(match e {
-            Error::Io(n) => fs::errno_text(n).to_string(),
-            Error::Invalid("file exceeds limit" | "expected a bounded single-link regular file") => {
-                "it must be a single-link regular file of at most 4 MiB".to_string()
-            }
-            Error::Invalid(m) => m.replace("key", "CA").to_string(),
-            _ => "it cannot be read safely".to_string(),
-        })
-    })?;
+    let bytes = read_input(path, repos::MAX_CA, "4 MiB", "CA").map_err(refused)?;
     let (anchors, skipped) = sloptls::TrustAnchors::from_pem(&bytes).map_err(|e| refused(repos::ca_error(&e)))?.into_parts();
     // D-115 fix round 2: a certificate the parser refuses is skipped, never
     // dropped silently: each is a warning of `repo add`.
@@ -767,6 +766,26 @@ fn read_ca(path: &str) -> Result<repo_cli::CaFile> {
         .map(|s| format!("{}:{}: certificate skipped: {}", path, s.line, s.kind.message()))
         .collect();
     Ok(repo_cli::CaFile { bytes, anchors: alloc::rc::Rc::new(anchors), skipped })
+}
+/// Read a file that a command must trust, or say why it cannot be used. `word`
+/// is what the file holds.
+fn read_input(path: &str, max: usize, limit: &str, word: &str) -> core::result::Result<Vec<u8>, String> {
+    fs::read_external(path, max, true).map_err(|e| match e {
+        Error::Io(n) => fs::errno_text(n).to_string(),
+        Error::Invalid("file exceeds limit" | "expected a bounded single-link regular file") => {
+            format!("it must be a single-link regular file of at most {}", limit)
+        }
+        Error::Invalid(m) => m.replace("key", word),
+        _ => "it cannot be read safely".to_string(),
+    })
+}
+/// The lock of `install --locked-from FILE` (spam-003): a trusted file, as for
+/// `--key`, in the format of `spam lock`.
+fn locked_from(path: &str) -> Result<Rule> {
+    let lock = read_input(path, MAX_LOCK, "128 KiB", "lock")
+        .and_then(|bytes| Lock::parse(&bytes).map_err(str::to_string))
+        .map_err(|why| repos::error("invalid", format!("the lockfile {} of --locked-from cannot be used: {}", path, why)))?;
+    Ok(Rule { lock, path: path.to_string(), given: true })
 }
 fn trusted_key(path: &str) -> Result<[u8; 32]> {
     let raw = fs::read_external(path, 128, true)?;
@@ -1531,9 +1550,12 @@ fn install(o: &Options, target: &Target, request: &Request, key: Option<&[u8; 32
     let planned = Prepared::prepare(
         target,
         request,
-        &o.candidates,
-        key,
-        o.optional,
+        Inputs {
+            candidates: &o.candidates,
+            key,
+            optional: o.optional,
+            locked_from: o.locked_from.as_deref().map(locked_from).transpose()?,
+        },
         o.dry,
         crate::repo_install::Downloads {
             progress: if o.json { None } else { crate::progress::stderr_terminal() },

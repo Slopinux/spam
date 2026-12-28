@@ -64,7 +64,7 @@ pub const PUBLISHER: &[&str] = &["--json", "--verbose"];
 pub const FIRST: &[&str] = &["--help", "--version", "--user", "--system", "--root", "--sysroot", "--profile", "--json", "--verbose"];
 /// Options whose value is the next word.
 pub const VALUE_OPTIONS: &[&str] = &[
-    "--root", "--sysroot", "--key", "--profile", "--with", "--root-sha256", "--mirror", "--ca", "--name", "--role-key",
+    "--root", "--sysroot", "--key", "--profile", "--with", "--locked-from", "--root-sha256", "--mirror", "--ca", "--name", "--role-key",
     "--threshold", "--expires", "--signing-key", "--publisher-key", "--role", "--old", "--new", "--reason",
     "--sign-key", "--output", "--option", "--time-limit",
 ];
@@ -81,9 +81,9 @@ use Names::{Installed, Nothing, Profiles, Repositories};
 
 /// Every command of `spam`, in the order `spam completion` offers them.
 pub const COMMANDS: &[Command] = &[
-    command("install", TARGET, &["--profile", "--dry-run", "--key", "--with", "--with-optional"], Nothing),
+    command("install", TARGET, &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from"], Nothing),
     // `--sysroot DIR install REQUEST` (spam-002): DIR is a directory.
-    command("bootstrap", &["--system", "--json", "--verbose"], &["--profile", "--dry-run", "--key", "--with", "--with-optional"], Nothing),
+    command("bootstrap", &["--system", "--json", "--verbose"], &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from"], Nothing),
     command("remove", STATE, PD, Installed),
     command("autoremove", STATE, PD, Nothing),
     command("list", TARGET, &["--profile", "--explicit", "--dependencies"], Installed),

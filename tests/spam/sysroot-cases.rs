@@ -56,6 +56,8 @@ pub fn run(c: &mut Checks) {
         "--json bootstrap --verbose /mnt --binary x --with-optional --yes",
         "bootstrap /mnt ./x.slpkg --with ./y.slpkg --key ./k",
         "bootstrap -- /mnt x",
+        "bootstrap /mnt x --locked-from /media/base.lock.json --dry-run",
+        "--sysroot /mnt install x --locked-from ./l",
     ] {
         c.check(validate(line) == Ok(()), &format!("sysroot: accepted: {}: {:?}", line, validate(line)));
     }

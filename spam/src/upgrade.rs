@@ -697,7 +697,7 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
             &metadata,
             &withheld,
             |all| install::solve_each(all, &order, &keep, &claimed),
-            &lock_path,
+            &crate::lockfile::left_out(Some(&lock_path), None),
         )
     })?;
     let mut db = s.db.clone();

@@ -32,6 +32,10 @@
 //! not affected. A lockfile that cannot be used (a symbolic link, another owner
 //! or mode, too large, not exactly the format) refuses every operation that
 //! would add a record until `spam unlock` (or the user) removes it.
+//!
+//! `install --locked-from FILE` (spam-003) takes a file of the same format for
+//! one install. It is not kept. Both rules hold at once, and the whole planned
+//! profile must be exactly the given list (`exact`).
 use crate::{
     database::{self, Database, Record, MAX_PACKAGES},
     fs::{self, Error, Fd, Policy, Result},
@@ -225,10 +229,104 @@ pub fn added<'a>(old: &Database, new: &'a Database) -> Vec<&'a Record> {
         .collect()
 }
 
-/// The refusal for a record outside the lock.
+/// A lock that an install must respect: the profile's lockfile, or the file of
+/// `--locked-from` (`given`).
+pub struct Rule {
+    pub lock: Lock,
+    pub path: String,
+    pub given: bool,
+}
+
+impl Rule {
+    /// The refusal for a record outside this lock.
+    pub fn refused(&self, name: &str, version: &str, archive: Option<&str>) -> Error {
+        if !self.given {
+            return refused(name, version, archive, &self.lock, &self.path);
+        }
+        repos::error(
+            "locked",
+            format!(
+                "{}: --locked-from {} allows only its versions and archives; nothing was changed",
+                outside(name, version, archive, &self.lock),
+                self.path
+            ),
+        )
+    }
+
+    /// The rule of `--locked-from`: the packages of the finished plan are the
+    /// locked ones, no more and no fewer, with the same archives. Always true
+    /// for the profile's lockfile, which only limits what a change adds.
+    pub fn exact(&self, planned: &[&Record]) -> Result<()> {
+        if !self.given {
+            return Ok(());
+        }
+        let same = |e: &Entry, r: &Record| e.name == r.name && e.version == r.version;
+        let mut wrong: Vec<String> = Vec::new();
+        for e in &self.lock.entries {
+            let identity = versions::identity(&e.name, &e.version);
+            match planned.iter().find(|r| same(e, r)) {
+                None => wrong.push(format!("{} would be missing", identity)),
+                Some(r) if r.archive != e.archive => wrong.push(format!(
+                    "{} would have another archive (sha256 {}, locked {})",
+                    identity, r.archive, e.archive
+                )),
+                Some(_) => {}
+            }
+        }
+        for r in planned {
+            if !self.lock.entries.iter().any(|e| same(e, r)) {
+                wrong.push(format!("{} is not in the lockfile", versions::identity(&r.name, &r.version)));
+            }
+        }
+        if wrong.is_empty() {
+            return Ok(());
+        }
+        let more = wrong.len().saturating_sub(SHOWN);
+        wrong.truncate(SHOWN);
+        Err(repos::error(
+            "locked",
+            format!(
+                "the planned profile is not what --locked-from {} lists: {}{}; nothing was changed",
+                self.path,
+                wrong.join(", "),
+                if more > 0 { format!(" and {} more", more) } else { String::new() }
+            ),
+        ))
+    }
+}
+
+/// The differences that `Rule::exact` names before it only counts them.
+const SHOWN: usize = 8;
+
+/// Why repository versions were left out, for a plan that failed without them.
+pub fn left_out(profile: Option<&str>, given: Option<&str>) -> String {
+    let (why, end) = match (profile, given) {
+        (Some(p), None) => (format!("the profile is locked by {}", p), " (spam unlock removes the lock)"),
+        (None, Some(g)) => (format!("--locked-from {} was given", g), ""),
+        (p, g) => (
+            format!("the profile is locked by {} and --locked-from {} was given", p.unwrap_or(""), g.unwrap_or("")),
+            "",
+        ),
+    };
+    format!("{}, so repository versions outside the lock were not considered; nothing was changed{}", why, end)
+}
+
+/// The refusal for a record outside the profile's lock.
 pub fn refused(record_name: &str, version: &str, archive: Option<&str>, lock: &Lock, path: &str) -> Error {
+    repos::error(
+        "locked",
+        format!(
+            "{}: the profile is locked by {}, so install, upgrade and import use only its versions and archives; nothing was changed (spam unlock removes the lock)",
+            outside(record_name, version, archive, lock),
+            path
+        ),
+    )
+}
+
+/// How the record differs from what `lock` lists.
+fn outside(record_name: &str, version: &str, archive: Option<&str>, lock: &Lock) -> String {
     let locked = lock.versions(record_name);
-    let why = if locked.contains(&version) {
+    if locked.contains(&version) {
         format!(
             "{} is locked with another archive (sha256 {}) than this one{}",
             versions::identity(record_name, version),
@@ -246,14 +344,7 @@ pub fn refused(record_name: &str, version: &str, archive: Option<&str>, lock: &L
             versions::identity(record_name, version),
             locked.join(", ")
         )
-    };
-    repos::error(
-        "locked",
-        format!(
-            "{}: the profile is locked by {}, so install, upgrade and import use only its versions and archives; nothing was changed (spam unlock removes the lock)",
-            why, path
-        ),
-    )
+    }
 }
 
 /// Refuse a change from `old` to `new` that adds a record outside `lock`.

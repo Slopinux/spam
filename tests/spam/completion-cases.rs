@@ -309,6 +309,9 @@ fn positions(c: &mut Checks) {
     c.check(offered(&[], "--h") == list(&["--help"]), "completion: options before the command");
     c.check(offered(&["install"], "--w") == list(&["--with", "--with-optional"]), "completion: install options");
     c.check(offered(&["install"], "--b") == list(&["--binary", "--build"]), "completion: install modes");
+    c.check(offered(&["install", "--binary"], "--l") == list(&["--locked-from"]), "completion: --locked-from");
+    c.check(offered(&["install", "--build"], "--l") == list(&[]), "completion: no --locked-from for --build");
+    c.check(offered(&["install", "--locked-from"], "") == list(&[]), "completion: --locked-from takes a file");
     c.check(offered(&["install", "--build"], "--s") == list(&["--sign-key"]), "completion: sign local build");
     c.check(offered(&["install", "--binary"], "--b").is_empty(), "completion: one install mode");
     c.check(offered(&["list"], "--e") == list(&["--explicit"]), "completion: list options");
@@ -328,7 +331,7 @@ fn positions(c: &mut Checks) {
     c.check(offered(&["--sysroot", "/mnt", "remove"], "") == list(&[]), "completion: nothing for a refused command");
     c.check(
         offered(&["--sysroot", "/mnt", "install"], "--") == list(&[
-            "--binary", "--dry-run", "--json", "--key", "--profile", "--sysroot", "--system", "--verbose", "--with", "--with-optional",
+            "--binary", "--dry-run", "--json", "--key", "--locked-from", "--profile", "--sysroot", "--system", "--verbose", "--with", "--with-optional",
         ]),
         "completion: install options for --sysroot",
     );
@@ -337,7 +340,8 @@ fn positions(c: &mut Checks) {
     c.check(offered(&["bootstrap", "/mnt"], "") == list(&[]), "completion: bootstrap REQUEST as install's");
     c.check(
         offered(&["bootstrap", "/mnt"], "--") == list(&[
-            "--binary", "--dry-run", "--json", "--key", "--profile", "--system", "--verbose", "--with", "--with-optional",
+            "--binary", "--dry-run", "--json", "--key", "--locked-from", "--profile", "--system", "--verbose", "--with",
+            "--with-optional",
         ]),
         "completion: bootstrap options",
     );

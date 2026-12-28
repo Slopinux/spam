@@ -7,6 +7,7 @@ use crate::{
     cache::Cache,
     database::{self, Database, Reason, Record},
     fs::{self, Error, Fd, Policy, Result},
+    lockfile::{self, Rule},
     package, repo_install,
     repos::{self, Loaded, Repos},
     resolver::{self, Package},
@@ -30,6 +31,16 @@ pub enum Request {
     /// Locally signed build output and its expected digest. Resolve its
     /// runtime dependencies from the configured repositories.
     Built(String, String),
+}
+/// What an install was given besides its request.
+pub struct Inputs<'a> {
+    /// The `--with` archives.
+    pub candidates: &'a [String],
+    pub key: Option<&'a [u8; 32]>,
+    /// `--with-optional`.
+    pub optional: bool,
+    /// The lock of `--locked-from` (spam-003).
+    pub locked_from: Option<Rule>,
 }
 #[derive(Clone)]
 pub(crate) struct Candidate {
@@ -135,12 +146,11 @@ impl Prepared {
     pub fn prepare(
         target: &Target,
         request: &Request,
-        paths: &[String],
-        key: Option<&[u8; 32]>,
-        optional: bool,
+        inputs: Inputs,
         dry: bool,
         downloads: repo_install::Downloads,
     ) -> Result<Self> {
+        let Inputs { candidates: paths, key, optional, locked_from } = inputs;
         // Verify all supplied candidates, including unused ones. No untrusted
         // archive can expand the trusted key set or silently be ignored as valid.
         let files: Vec<&str> = match request {
@@ -202,14 +212,20 @@ impl Prepared {
             (Store::open(target, access)?, None, None)
         };
         let mut installed = Vec::new();
-        // The profile's lockfile (D-135): repository versions outside it are not
-        // considered, and an archive outside it is refused.
-        let lock_path = crate::lockfile::shown(&target.shown_profile());
+        // The profile's lockfile (D-135) and --locked-from (spam-003): repository
+        // versions outside either are not considered, and an archive outside
+        // either is refused.
         let locked = match &store {
             Some(s) => s.lockfile()?,
             // Also a profile without a generation (review of D-135, P3-3).
             None => store::bare_lockfile(target, scope_root.as_ref())?,
         };
+        let rules: Vec<Rule> = locked
+            .map(|lock| Rule { lock, path: lockfile::shown(&target.shown_profile()), given: false })
+            .into_iter()
+            .chain(locked_from)
+            .collect();
+        let allowed = |entry: &crate::repo_metadata::Target| rules.iter().all(|r| offered(&r.lock, entry));
         if let Some(s) = &store {
             s.audit()?;
             for record in &s.db.packages {
@@ -222,11 +238,11 @@ impl Prepared {
                 });
             }
         }
-        if let Some(l) = &locked {
+        for rule in &rules {
             for c in supplied.iter().chain(file.iter()) {
                 let r = &c.record;
-                if !locked_archive(l, &installed, r) {
-                    return Err(crate::lockfile::refused(&r.name, &r.version, Some(&r.archive), l, &lock_path));
+                if !locked_archive(&rule.lock, &installed, r) {
+                    return Err(rule.refused(&r.name, &r.version, Some(&r.archive)));
                 }
             }
         }
@@ -255,11 +271,11 @@ impl Prepared {
                             return Err(stop(repo_install::Stop::Limit));
                         }
                         // D-114, 190.b: parse relations only for the chosen version.
-                        if let Some(l) = &locked {
+                        for rule in &rules {
                             let all = chosen_version(spec, existing, &offers)?;
-                            offers.retain(|o| offered(l, o.target));
+                            offers.retain(|o| offered(&rule.lock, o.target));
                             if let (None, Some(v)) = (chosen_version(spec, existing, &offers)?, all) {
-                                return Err(crate::lockfile::refused(&spec.name, &v, None, l, &lock_path));
+                                return Err(rule.refused(&spec.name, &v, None));
                             }
                         }
                         let version = chosen_version(spec, existing, &offers)?;
@@ -286,7 +302,7 @@ impl Prepared {
                     .map_err(stop)?;
                     claimed = found.claimed;
                     for offer in &found.offers {
-                        if locked.as_ref().is_some_and(|l| !offered(l, offer.target)) {
+                        if !allowed(offer.target) {
                             withhold(&mut withheld, &loaded, offer.repository, offer.target, optional);
                             continue;
                         }
@@ -342,9 +358,17 @@ impl Prepared {
                 &metadata,
                 &withheld,
                 |all| resolver::solve_claimed(all, root_index, &keep, &claimed),
-                &lock_path,
+                &lockfile::left_out(
+                    rules.iter().find(|r| !r.given).map(|r| r.path.as_str()),
+                    rules.iter().find(|r| r.given).map(|r| r.path.as_str()),
+                ),
             )
         })?;
+        // Before the download: a plan that --locked-from refuses needs no archive.
+        let planned: Vec<&Record> = selected.iter().map(|&i| &candidates[i].record).collect();
+        for rule in &rules {
+            rule.exact(&planned)?;
+        }
         let tls_warnings = fetch_selected(
             &mut candidates,
             &selected,
@@ -365,7 +389,15 @@ impl Prepared {
         db.selections = versions::reselect(&old, &db.packages, Some((&root_name, &root_version)))?;
         let db = finish(db, &candidates, &selected)?;
         let before = store.as_ref().map(|s| s.db.clone()).unwrap_or_else(Database::empty);
-        crate::lockfile::check(locked.as_ref(), &before, &db, &lock_path)?;
+        // Again on the finished plan, with the records of the fetched archives.
+        let planned: Vec<&Record> = db.packages.iter().collect();
+        for rule in &rules {
+            if rule.given {
+                rule.exact(&planned)?;
+            } else {
+                lockfile::check(Some(&rule.lock), &before, &db, &rule.path)?;
+            }
+        }
         Ok(Self {
             store,
             target: target.clone(),
@@ -503,13 +535,14 @@ pub(crate) fn solve_each(
 /// is what forbids the request: `retry`, the same solve over `metadata` with
 /// `withheld` appended, succeeds (review P3-2). When that solve fails too, its
 /// own error is returned: it is what fails also without the lock. A retry that
-/// stops for another reason (a limit) keeps `e`.
+/// stops for another reason (a limit) keeps `e`. `left_out` is
+/// `lockfile::left_out`'s text.
 pub(crate) fn outside_lock(
     e: Error,
     metadata: &[Package],
     withheld: &[Package],
     retry: impl FnOnce(&[Package]) -> Result<Vec<usize>>,
-    path: &str,
+    left_out: &str,
 ) -> Error {
     if withheld.is_empty() || !matches!(e, Error::Dependency(_) | Error::Missing(_)) {
         return e;
@@ -519,10 +552,7 @@ pub(crate) fn outside_lock(
     match (retry(&all), e) {
         (Ok(_), Error::Dependency(why) | Error::Missing(why)) => repos::error(
             "locked",
-            format!(
-                "{}; the profile is locked by {}, so repository versions outside the lock were not considered; nothing was changed (spam unlock removes the lock)",
-                why, path
-            ),
+            format!("{}; {}", why, left_out),
         ),
         (Err(other @ (Error::Dependency(_) | Error::Missing(_))), _) => other,
         (_, e) => e,

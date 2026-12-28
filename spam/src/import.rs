@@ -190,7 +190,7 @@ pub fn plan(target: &Target, wanted: &[Line], dry: bool, downloads: Downloads) -
             &metadata,
             &withheld,
             |all| install::solve_each(all, &order, &[], &claimed),
-            &lock_path,
+            &lockfile::left_out(Some(&lock_path), None),
         )
     })?;
     // Include dependencies, but count each selected archive only once.
