@@ -91,7 +91,8 @@ pub fn open_state(sysroot: &str, create: bool) -> Result<Option<Fd>> {
         }
     }
     let st = fd.stat()?;
-    if st.st_uid != 0 || st.st_mode & 0o022 != 0 || st.st_mode & 0o005 != 0o005 {
+    // The group's bits too: they are the only ones that count for its members.
+    if st.st_uid != 0 || st.st_mode & 0o022 != 0 || st.st_mode & 0o055 != 0o055 {
         return Err(refused(
             &shown,
             "a system's root must be owned by root, readable and searchable by every user and writable only by root",

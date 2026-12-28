@@ -570,7 +570,8 @@ pub fn absolute_with(path: &str, create: bool, policy: Policy, public: bool) -> 
 /// One step of `absolute_with`: the directory `name` of `parent`, never through a
 /// symbolic link, created with the mode of `create` when it is missing. It must
 /// belong to root or the caller and be writable by nobody else (a root-owned
-/// sticky directory may be), and be searchable by everyone when `public`.
+/// sticky directory may be), and be searchable by everyone when `public`. For the
+/// members of its group only the group's bits count, so both are needed.
 pub fn component(parent: &Fd, name: &str, create: Option<Policy>, public: bool) -> Result<Fd> {
     if name == "." || name == ".." {
         return Err(Error::Invalid("dot components in state path"));
@@ -592,7 +593,7 @@ pub fn component(parent: &Fd, name: &str, create: Option<Policy>, public: bool) 
     {
         return Err(Error::Invalid("unsafe state path ancestor"));
     }
-    if public && st.st_mode & 0o001 == 0 {
+    if public && st.st_mode & 0o011 != 0o011 {
         return Err(Error::Invalid(
             "system state path must be searchable by every user",
         ));
