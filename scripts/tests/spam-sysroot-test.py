@@ -310,6 +310,27 @@ def other_commands(w):
         assert e["code"] == "modified", e
 
 
+def completion(w):
+    """Both spellings offer the profiles of the target, never the live system's."""
+    t = Target()
+    w.add("--sysroot", t.at)
+    value("--sysroot", t.at, "install", "extra")
+    t.become_live()
+    value("profile", "create", "targetonly", inside=t.path)
+
+    def offered(*words):
+        r = spam("completion", *words, "")
+        assert r.stderr == b"", (words, r)
+        return r.stdout.decode().split()
+    assert offered("install", "--profile") == ["default", "liveonly"]
+    for place, want in [(t.at, ["default", "targetonly"]), ("/absent", []), ("relative", []), ("/", []), ("/targets/../targets", [])]:
+        for words in (["--sysroot", place, "install"], ["bootstrap", place], ["bootstrap", place, "extra"]):
+            assert offered(*words, "--profile") == want, (words, want)
+    for words in (["bootstrap"], ["--sysroot", t.at, "bootstrap"], ["bootstrap", t.at, "--sysroot", t.at],
+                  ["bootstrap", t.at, "--root", "/var/lib/spam"], ["bootstrap", t.at, "--user"]):
+        assert offered(*words, "--profile") == [], words
+
+
 def lock_and_configuration(w):
     """The target has its own lock, and the live system's configuration file is
     not used for it (with --root neither)."""
@@ -350,7 +371,8 @@ def refusals(w):
              ("/var/lib/spam/profiles/default", "running system")]
     (base / "link").symlink_to("/targets/good")
     cases += [("/unsafe/link", "symbolic link"), ("/unsafe/link/var", "symbolic link")]
-    for mode in (0o777, 0o775, 0o757, 0o1777, 0o700, 0o750, 0o711):
+    # Somebody in the directory's group has the rights of the group, also if all others have more.
+    for mode in (0o777, 0o775, 0o757, 0o1777, 0o700, 0o750, 0o711, 0o705, 0o715, 0o745):
         path = made(f"m{mode:o}", mode)
         cases.append((shown(path), "root"))
     # Links in the target that lead into the live system, by its own names.
@@ -360,9 +382,12 @@ def refusals(w):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.symlink_to(text)
         cases.append((f"/unsafe/{name}", "symbolic link"))
-    private = made("private") / "var"
-    private.mkdir(mode=0o700)
-    cases.append(("/unsafe/private", "searchable"))
+    for place in ("var", "var/lib", "var/lib/spam"):
+        for mode in (0o700, 0o705, 0o701, 0o710, 0o745):
+            path = made(f"{place.replace('/', '-')}-{mode:o}")
+            (path / place).mkdir(parents=True, mode=0o755)
+            (path / place).chmod(mode)
+            cases.append((shown(path), "searchable"))
     before = snapshot(live)
     for path, why in cases:
         for command in (["install", "extra"], ["install", shown(w.extra), "--key", shown(w.key)], ["list"], ["check"],
@@ -445,9 +470,11 @@ def main():
     # the targets need. Neither may be used for them, and nothing there changes.
     w.add()
     value("install", "libgreet")
+    value("profile", "create", "liveonly")
     before = snapshot(live / "var")
     same_as_inside(w)
     other_commands(w)
+    completion(w)
     lock_and_configuration(w)
     refusals(w)
     counts = interrupted(w)

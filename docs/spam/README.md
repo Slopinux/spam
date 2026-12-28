@@ -765,7 +765,9 @@ written:
 
 - a path with a symbolic link in it, also below DIR in `var/lib/spam`;
 - a DIR that is not owned by root, that others may write to, or that not every user may read and
-  search, since it becomes `/`;
+  search, since it becomes `/`. Both its group and all others need these rights: Linux gives a member
+  of the group only those of the group. `var`, `var/lib` and `var/lib/spam` must let everybody
+  search them in the same way;
 - `/` itself, the running system's SPAM state, and any directory in the path that is one of these
   under another name (a bind mount);
 - a DIR whose `var`, `var/lib`, `var/lib/spam`, or `store`, `profiles`, `repositories` or `cache`
