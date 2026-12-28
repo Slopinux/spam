@@ -921,6 +921,77 @@ def locked_from(s):
         assert error["code"] == "usage" and "--locked-from" in error["message"], (args, error)
 
 
+def excluded_versions(s):
+    """A version outside the lock counts for nothing, so its own dependencies cannot stop a plan that
+    does not need it (review of spam-003). Here lkbase 1.1.0 needs a name with only a recipe."""
+    base1 = archive(s, "lkbase", "1.0.0", path="lib/lkbase")
+    base2 = archive(s, "lkbase", "1.1.0", dependency="lkcooked@>=1.0.0", path="lib/lkbase")
+    base3 = archive(s, "lkbase", "2.0.0", dependency="lkdeep@>=1.0.0", path="lib/lkbase")
+    deep = archive(s, "lkdeep", "1.0.0", path="lib/lkdeep")
+    app0 = archive(s, "lkapp", "0.9.0", path="bin/lkapp")
+    app1 = archive(s, "lkapp", "1.0.0", dependency="lkbase@>=1.0.0", path="bin/lkapp")
+    top = archive(s, "lktop", "1.0.0", dependency="lkbase@>=2.0.0")
+    first = [base1, app0, app1]
+    directory, root = repository(s, "lkexcl", first)
+    pinned = {("lkapp", "1.0.0"), ("lkbase", "1.0.0")}
+    good = s.base / "lk-excluded.json"
+    good.write_bytes(lock_bytes([("lkapp", "1.0.0", app1), ("lkbase", "1.0.0", base1)]))
+    incomplete = s.base / "lk-excluded-app.json"
+    incomplete.write_bytes(lock_bytes([("lkapp", "1.0.0", app1)]))
+    only_top = s.base / "lk-excluded-top.json"
+    only_top.write_bytes(lock_bytes([("lktop", "1.0.0", top)]))
+    listed = s.base / "lk-excluded.txt"
+    listed.write_bytes(b"# spam export 1\nlkapp@1.0.0\n")
+    for path in (good, incomplete, only_top, listed):
+        path.chmod(0o600)
+
+    def state(label, *steps, lock=None):
+        made = s.state(f"lk-excl-{label}")
+        add(s, made, "lkexcl", directory, root)
+        for step in steps:
+            s.value(made, *step)
+        if lock:
+            s.value(made, "install", "lkapp@0.9.0")
+            mode = file_mode(made)
+            s.value(made, "remove", "lkapp")
+            lockfile(made).write_bytes(lock_bytes(lock))
+            lockfile(made).chmod(mode)
+        return made
+
+    free = state("before")
+    before = s.value(free, "install", "lkapp", "--locked-from", good, "--dry-run")
+    recipe = s.recipe("lkcooked")
+    s.publish(directory, "lkexcl", packages=entries(*first, base2), recipes=[recipe], version=2)
+    s.value(free, "update")
+    # Without a lock the newer version counts, and what it needs cannot be used.
+    for args in (["install", "lkapp@1.0.0"], ["import", listed]):
+        error = s.error(free, *args)
+        assert "lkcooked" in error["message"] and error["code"] == "unsupported", (args, error)
+    dry = s.value(free, "install", "lkapp", "--locked-from", good, "--dry-run")
+    assert dry["plan"] == before["plan"], (dry, before)
+    done = s.value(free, "install", "lkapp", "--locked-from", good)
+    assert done["plan"] == before["plan"] and s.names(free) == pinned and s.value(free, "check")["ok"], done
+    # What the messages say is not changed by the entry that cannot be followed.
+    for made, path in ((state("incomplete"), incomplete), (state("incomplete-top"), only_top)):
+        name = "lkapp" if path == incomplete else "lktop"
+        if name == "lktop":
+            s.publish(directory, "lkexcl", packages=entries(*first, base2, base3, deep, top), recipes=[recipe], version=3)
+            s.value(made, "update")
+        for extra in ([], ["--dry-run"]):
+            error = s.error(made, "install", name, "--locked-from", path, *extra)
+            assert error["code"] == "locked" and "outside the lock were not considered" in error["message"], error
+            assert "lkcooked" not in error["message"] and str(path) in error["message"], error
+        assert s.names(made) == set()
+    # The same with the profile's own lockfile, for every command that looks up dependencies.
+    lock = [("lkapp", "0.9.0", app0), ("lkapp", "1.0.0", app1), ("lkbase", "1.0.0", base1)]
+    for label, args in (("install", ["install", "lkapp"]), ("import", ["import", listed]), ("upgrade", ["upgrade"])):
+        made = state(label, lock=lock)
+        if label == "upgrade":
+            s.value(made, "install", "lkapp@0.9.0")
+        assert s.value(made, *args, "--dry-run")["would_change"], label
+        assert s.value(made, *args)["changed"] and s.names(made) == pinned, (label, s.names(made))
+
+
 def matrices(s, f, listed):
     """Errors and self-SIGKILL at every checkpoint of lock, unlock and import:
     afterwards check passes, the state is the old or the new one, and a retry
@@ -1026,4 +1097,5 @@ def test(s):
     g, listed = export_import(s)
     rollback_locked(s)
     locked_from(s)
+    excluded_versions(s)
     s.c["matrix"].extend(matrices(s, g, listed))

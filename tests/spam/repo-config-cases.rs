@@ -405,10 +405,10 @@ fn discover<'a>(
         return Err(Stop::Limit);
     }
     let Some(root) = offers.first().cloned() else {
-        return Ok(repo_install::Found { offers: Vec::new(), claimed: Default::default(), prereleases: Default::default() });
+        return Ok(repo_install::Found { offers: Vec::new(), claimed: Default::default(), prereleases: Default::default(), withheld: Default::default() });
     };
     let package = repo_install::package(root.target, optional).map_err(|_| Stop::Requirement(name.to_string()))?;
-    let mut found = repo_install::discover(sources, &package, architecture, installed, optional, considered)?;
+    let mut found = repo_install::discover(sources, &package, architecture, installed, optional, considered, &|_| true)?;
     found.offers.insert(0, root);
     Ok(found)
 }
@@ -543,7 +543,7 @@ fn discovery(c: &mut Checks) {
     let vs = [Source::Verified(&versions), gone];
     let from = |name: &str, version: &str| {
         let t = versions.packages.iter().find(|t| t.name == name && t.version == version).unwrap();
-        repo_install::discover(&vs, &repo_install::package(t, false).unwrap(), x86, &[], false, 0)
+        repo_install::discover(&vs, &repo_install::package(t, false).unwrap(), x86, &[], false, 0, &|_| true)
     };
     let pick = |r: &Result<repo_install::Found, Stop>| found(r);
     c.check(
@@ -565,6 +565,53 @@ fn discovery(c: &mut Checks) {
     c.check(
         pick(&from("cyc", "2.0.0")) == pairs(&[(0, "back@1.0.0"), (0, "cyc@1.0.0")]),
         "repo install: a requirement back on the requested name follows the version it admits, not the chosen one again",
+    );
+    // Under a lock (D-135, spam-003): an entry that it refuses is not followed.
+    let under = |sources: &[Source<'_>], from: &Targets, name: &str, list: &[&str]| {
+        let t = from.packages.iter().find(|t| t.name == name).unwrap();
+        let allowed = |t: &Target| list.contains(&format!("{}@{}", t.name, t.version).as_str());
+        repo_install::discover(sources, &repo_install::package(t, false).unwrap(), x86, &[], false, 0, &allowed).map(|f| {
+            let names = |offers: &[repo_install::Offer]| -> Vec<String> {
+                offers.iter().map(|o| format!("{}:{}@{}", o.repository, o.target.name, o.target.version)).collect()
+            };
+            (names(&f.offers), names(&f.withheld.offers), f.claimed, f.withheld.claimed)
+        })
+    };
+    let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<alloc::collections::BTreeSet<_>>();
+    let wide = targets(vec![
+        target("any", "1.0.0", &["x86_64"], &["libmid"]),
+        target("libmid", "1.0.0", &["x86_64"], &[]),
+        target("libmid", "2.0.0", &["x86_64"], &["libnew"]),
+        target("libmid", "3.0.0", &["x86_64"], &["behind"]),
+        target("libmid", "4.0.0", &["x86_64"], &["not a name"]),
+        target("behind", "1.0.0", &["x86_64"], &["deeper"]),
+        target("deeper", "1.0.0", &["x86_64"], &["libmid@<2.0.0"]),
+    ]);
+    let gone = Source::Unavailable { reason: Error::Clock, last: None };
+    let got = under(&[Source::Verified(&wide), gone], &wide, "any", &["libmid@1.0.0", "behind@1.0.0"]);
+    c.check(
+        got == Ok((
+            vec!["0:libmid@1.0.0".to_string()],
+            ["0:libmid@4.0.0", "0:libmid@3.0.0", "0:libmid@2.0.0", "0:behind@1.0.0", "0:deeper@1.0.0"].iter().map(|s| s.to_string()).collect(),
+            set(&["any", "libmid"]),
+            set(&["any", "behind", "deeper", "libmid"]),
+        )),
+        &format!("repo install: what a refused version needs neither stops the discovery nor becomes an offer: {:?}", got),
+    );
+    // The repository is chosen before the lock: no other one may stand in.
+    let later = targets(vec![target("libmid", "9.0.0", &["x86_64"], &[])]);
+    let got = under(&[Source::Verified(&wide), Source::Verified(&later)], &wide, "any", &["libmid@9.0.0"]);
+    c.check(
+        got.as_ref().is_ok_and(|(offers, _, claimed, _)| offers.is_empty() && claimed.contains("libmid")),
+        &format!("repo install: a lock does not move a name to another repository: {:?}", got),
+    );
+    let mut list = vec![target("any", "1.0.0", &["x86_64"], &["lots"])];
+    list.extend((0..600).map(|i| target("lots", &format!("1.0.{}", i), &["x86_64"], &[])));
+    let lots = targets(list);
+    let got = under(&[Source::Verified(&lots)], &lots, "any", &["lots@1.0.7"]);
+    c.check(
+        got.as_ref().is_ok_and(|(offers, refused, _, _)| offers == &["0:lots@1.0.7"] && refused.len() == 599),
+        "repo install: refused versions do not count towards the resolver's bound",
     );
     // Optional dependencies only with --with-optional; provides never counts.
     let mut opt = target("opt", "1.0.0", &["x86_64"], &[]);

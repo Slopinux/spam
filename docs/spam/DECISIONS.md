@@ -6660,3 +6660,8 @@ raised, its exit status and its class are unchanged. Host case
 - **No new format.** The image's own lock also lists a kernel, a loader and tools. The image builder
   takes the packages out of it; SPAM knows nothing about images.
 - **Not for `import`,** which installs a list of explicit packages: #580 asks for `install` only.
+- **The list counts while dependencies are looked up,** not only afterwards. Before the review, SPAM
+  followed the dependencies of every matching version and left the unlisted ones out later, so a newer
+  version that needed something unusable stopped a complete list. Profile lockfiles (D-135) had the
+  same fault in `install`, `import` and `upgrade`, and all of them use this lookup. The unlisted
+  versions are looked at only for the message of a plan that failed, to tell whether the lock is why.
