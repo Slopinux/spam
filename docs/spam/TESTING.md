@@ -2071,11 +2071,16 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   an ordinary user, then the filesystem mounted elsewhere, entered with `chroot`, upgraded and
   rolled back.
 
+## The version that a dependency takes in `import` and `upgrade` (#7)
+
+- `spam-core-run` (`listed_versions` in `spam-lock-test.py`): a listed or upgraded package that another one
+  of the same request depends on is installed once, in the requested version, although the repository has
+  others; an export of the profile is the same list again. A listed version that does not satisfy the
+  dependency stays, and the newest one that does is installed beside it.
+
 ## An install from a fixed list (`--locked-from`, spam-003)
 
 - `spam-unit` (`lock-cases`): the comparison of a plan with the list, and its messages.
-- `spam-core-run` (`listed_versions` in `spam-lock-test.py`, #7): an imported or upgraded package that another
-  one of the same request depends on is installed once, in the requested version, although the repository has others.
 - `spam-core-run` (`locked_from` in `spam-lock-test.py`): the pinned versions are taken instead of the
   newest; missing, extra and changed entries, also for installed packages, dependencies and local
   archives; the same refusals for a dry run; a refusal needs no archive; the profile's own lockfile at
