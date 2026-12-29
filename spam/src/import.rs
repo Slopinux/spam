@@ -174,12 +174,15 @@ pub fn plan(target: &Target, wanted: &[Line], dry: bool, downloads: Downloads) -
     // A listed package found as another one's dependency is that root only once.
     supplied.retain(|c| !roots.iter().any(|r| r.record.identity() == c.record.identity()));
     install::sort_candidates(&mut supplied);
-    let mut candidates = supplied;
-    let first = candidates.len();
-    candidates.extend(roots);
+    // The listed versions come first, the newest of a name before its others: a dependency on a listed
+    // package takes the listed version, not another one that would then be installed beside it.
+    roots.reverse();
+    let listed = roots.len();
+    let mut candidates = roots;
+    candidates.extend(supplied);
     let metadata: Vec<_> = candidates.iter().map(|c| c.metadata.clone()).collect();
-    // One root at a time, keeping everything selected so far (as upgrade does).
-    let order: Vec<usize> = (first..candidates.len()).collect();
+    // One root at a time in the order of the file, keeping everything selected so far (as upgrade does).
+    let order: Vec<usize> = (0..listed).rev().collect();
     // More than a profile holds (the resolver's bound): said with the numbers.
     let limit = |e: Error| if crate::upgrade::package_limit(&e) { too_many(wanted.len()) } else { e };
     let selected = install::solve_each(&metadata, &order, &[], &claimed).map_err(|e| {
