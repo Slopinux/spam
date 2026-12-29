@@ -3048,7 +3048,8 @@ decides any installed name refuses `upgrade` entirely (`unavailable`, nothing
 changed). Each new
 version is installed like `install NAME` installs it: its dependencies from the
 repositories (claimed names, D-114), the resolver (once per upgraded name, keeping
-everything selected so far), the archives from the cache or the repository, each
+everything selected so far; a dependency on a name that is upgraded too takes its new
+version if it satisfies it, since 0.2.1, #7), the archives from the cache or the repository, each
 accepted only after `repository::check_package`, the permission, file, alias and
 link checks, one generation switch, the scope lock from planning to commit. The new
 record keeps the replaced record's base reason and optional selection, not its
@@ -3235,7 +3236,8 @@ Every name takes the path of `install NAME`: the first available repository that
 lists it decides it (a later repository's version is never used), signed
 metadata, dependency discovery with claimed names, the resolver once per listed
 package, archive fetching and every check. Listed packages are explicit, the rest
-dependencies. All or nothing: every listed version its deciding repository does
+dependencies. A dependency on a listed package takes the listed version if it
+satisfies it, and not a newer one beside it (since 0.2.1, #7). All or nothing: every listed version its deciding repository does
 not offer is named (with the removal records when that repository removed every
 version of the name) and nothing is installed (`not-found`). The file adds no
 repository, key or archive. Pins, default versions, protection and

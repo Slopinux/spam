@@ -455,8 +455,8 @@ fn graph_with_budget(
         count: packages.len(),
     })
 }
-/// Candidate order is a caller policy: installed first, then descending Version,
-/// name and archive digest. Root is the exact explicitly requested archive; `keep`
+/// Candidate order is a caller policy: installed first, then the versions that upgrade and import
+/// were asked for, then descending Version, name and archive digest. Root is the exact explicitly requested archive; `keep`
 /// are installed records that stay selected. A requirement is satisfied by any
 /// selected matching version; a missing one adds a second version rather than
 /// replacing an installed one (D-090).

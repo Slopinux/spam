@@ -2074,6 +2074,8 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
 ## An install from a fixed list (`--locked-from`, spam-003)
 
 - `spam-unit` (`lock-cases`): the comparison of a plan with the list, and its messages.
+- `spam-core-run` (`listed_versions` in `spam-lock-test.py`, #7): an imported or upgraded package that another
+  one of the same request depends on is installed once, in the requested version, although the repository has others.
 - `spam-core-run` (`locked_from` in `spam-lock-test.py`): the pinned versions are taken instead of the
   newest; missing, extra and changed entries, also for installed packages, dependencies and local
   archives; the same refusals for a dry run; a refusal needs no archive; the profile's own lockfile at

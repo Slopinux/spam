@@ -680,12 +680,14 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
     install::sort_candidates(&mut supplied);
     let mut candidates = installed;
     let keep: Vec<usize> = (0..candidates.len()).collect();
-    candidates.extend(supplied);
+    // The new versions come before other candidates: a dependency on a package that is upgraded too
+    // takes its new version, not another one that would then be installed beside it.
     let mut roots_at = Vec::new();
     for (c, old) in picked {
         roots_at.push((candidates.len(), old));
         candidates.push(c);
     }
+    candidates.extend(supplied);
     let metadata: Vec<_> = candidates.iter().map(|c| c.metadata.clone()).collect();
     // One root at a time: each solve keeps everything selected so far, and the
     // claimed-name rule applies to every package it adds (D-114).
