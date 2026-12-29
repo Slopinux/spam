@@ -309,10 +309,12 @@ fn split_library(c: &mut Checks, digest: &str) -> Result<(), String> {
 fn real_library(c: &mut Checks, digest: &str) -> Result<(), String> {
     let prepared = format!("{}/sloplibc", PACKAGES);
     let own = format!("{}/sloplibc", HOME);
+    let release = version("sloplibc");
+    let archive = format!("sloplibc-{}-x86_64.slpkg", release);
     copy_tree(&prepared, &own)?;
     let r = spam(Some(USER), &["package", &own, "--sign-key", KEY, "--output", "/home/guest/signed"]);
-    expect(c, &r, 0, "sloplibc-0.1.0-x86_64.slpkg", "real: sloplibc's package is signed");
-    publish(c, digest, &["/home/guest/signed/sloplibc-0.1.0-x86_64.slpkg"], "real: sloplibc is published");
+    expect(c, &r, 0, &archive, "real: sloplibc's package is signed");
+    publish(c, digest, &[&format!("/home/guest/signed/{}", archive)], "real: sloplibc is published");
     expect(c, &spam(Some(USER), &["update"]), 0, "", "real: the client sees sloplibc");
 
     let old = read_file(&format!("{}/slophello/payload/bin/slophello", PACKAGES)).unwrap_or_default();
@@ -323,7 +325,7 @@ fn real_library(c: &mut Checks, digest: &str) -> Result<(), String> {
         let out = format!("{}/{}-out", HOME, name);
         mkdir(&out, 0o700, USER)?;
         let r = spam(Some(USER), &["build", &recipe, "--sign-key", KEY, "--output", &out]);
-        expect(c, &r, 0, "build dependency: sloplibc@0.1.0 from repository main at /deps/sloplibc", &format!("real: {} builds", name));
+        expect(c, &r, 0, &format!("build dependency: sloplibc@{} from repository main at /deps/sloplibc", release), &format!("real: {} builds", name));
         c.check(r.out.contains("build dependency: slopcc@0.2.0 "), &format!("real: {} uses the slopcc without a library", name));
         let program = built_hello(&out)?;
         c.check(program == wanted, &format!("real: {} gives the program of the same compiler and library", name));
@@ -337,7 +339,7 @@ fn real_library(c: &mut Checks, digest: &str) -> Result<(), String> {
     let file = |name: &str| format!("{}/hello-cc/{}", HOME, name);
     let (source, output, object, reference) = (file("hello.c"), file("real"), file("real.o"), file("reference"));
     let one = read_file(&file("one")).unwrap_or_default();
-    for (command, version) in [(["upgrade", "slopcc", "--yes"], Some("0.1.0")), (["rollback", "--json", "--yes"], None)] {
+    for (command, version) in [(["upgrade", "slopcc", "--yes"], Some(release.as_str())), (["rollback", "--json", "--yes"], None)] {
         expect(c, &spam(Some(USER), &command), 0, "", &format!("real: {}", command[0]));
         c.check(installed(version), &format!("real: {} changes both packages together", command[0]));
         let r = run(Some(USER), &format!("{}/bin/cc", tree), &["-o", &output, &source]);
