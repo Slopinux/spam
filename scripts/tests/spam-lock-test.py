@@ -776,6 +776,52 @@ def export_import(s):
     return f, listed
 
 
+def listed_versions(s):
+    """Issue #7: a dependency on a listed package takes the listed version, also if the repository
+    has a newer or an older one. Otherwise import installs two versions of the package. The same
+    for a package that is upgraded together with one that needs it."""
+    libs = [archive(s, "lvlib", version, path="lib/lvlib") for version in ("1.0.0", "1.1.0", "1.2.0")]
+    app = archive(s, "lvapp", "1.0.0", dependency="lvlib")  # solved before lvlib
+    app2 = archive(s, "lvapp", "2.0.0", dependency="lvlib@>=1.1.0")
+    directory, root = repository(s, "lkversions", [*libs, app, app2])
+
+    def imported(name, *lines):
+        listed = s.base / f"lk-versions-{name}.txt"
+        listed.write_text("".join(f"{line}\n" for line in ("# spam export 1", *lines)))
+        os.chmod(listed, 0o600)
+        state = s.state(f"lk-versions-{name}")
+        add(s, state, "lkversions", directory, root)
+        value = s.value(state, "import", listed)
+        assert value["imported"] == list(lines), value
+        assert s.value(state, "check")["ok"]
+        return state, {f"{n}@{v}" for n, v in s.names(state)}
+
+    for name, *lines in (("newest", "lvapp@1.0.0", "lvlib@1.2.0"), ("older", "lvapp@1.0.0", "lvlib@1.1.0"),
+                         ("oldest", "lvapp@1.0.0", "lvlib@1.0.0"),
+                         ("two", "lvapp@1.0.0", "lvlib@1.0.0", "lvlib@1.1.0")):
+        state, names = imported(name, *lines)
+        assert names == set(lines), (name, names)
+        assert s.value(state, "info", "lvlib")["reason"] == "explicit"
+        # The export of it is the same list again.
+        again = s.base / f"lk-versions-{name}-again.txt"
+        again.unlink(missing_ok=True)
+        s.value(state, "export", again)
+        assert again.read_text().splitlines()[1:] == lines
+    # A listed version that does not satisfy the dependency stays, and the newest that does comes too.
+    _, names = imported("unfit", "lvapp@2.0.0", "lvlib@1.0.0")
+    assert names == {"lvapp@2.0.0", "lvlib@1.0.0", "lvlib@1.2.0"}, names
+
+    directory, root = repository(s, "lkupgraded", [libs[0], app])
+    state = s.state("lk-upgraded")
+    add(s, state, "lkupgraded", directory, root)
+    s.value(state, "install", "lvlib")
+    s.value(state, "install", "lvapp")
+    release(s, directory, "lkupgraded", [*libs, app, app2], 2)
+    s.value(state, "update")
+    s.value(state, "upgrade")
+    assert s.names(state) == {("lvapp", "2.0.0"), ("lvlib", "1.2.0")}, s.names(state)
+
+
 def rollback_locked(s):
     """Stage 8 #12 part 1 meets part 3: a rollback is a change like any other,
     so the lock rule (D-135) holds for it. The agent's choice (D-131/D-135,
@@ -1095,6 +1141,7 @@ def test(s):
     largest_export(s, f)
     import_limits(s, f)
     g, listed = export_import(s)
+    listed_versions(s)
     rollback_locked(s)
     locked_from(s)
     excluded_versions(s)
