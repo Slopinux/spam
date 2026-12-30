@@ -81,6 +81,7 @@ use Names::{Installed, Nothing, Profiles, Repositories};
 
 /// Every command of `spam`, in the order `spam completion` offers them.
 pub const COMMANDS: &[Command] = &[
+    command("help", &["--json"], &[], Nothing),
     command("install", TARGET, &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from"], Nothing),
     // `--sysroot DIR install REQUEST` (spam-002): DIR is a directory.
     command("bootstrap", &["--system", "--json", "--verbose"], &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from"], Nothing),

@@ -708,7 +708,7 @@ pub fn blocked(entry: &Entry, reason: MetaError, name: &str) -> Error {
     error(
         "unavailable",
         format!(
-            "repository {} is unavailable ({}); it lists or may list {}, so no later repository is used for it (run spam repo update)",
+            "repository {} is unavailable ({}); it lists or may list {}, so no later repository is used for it (run spam update)",
             entry.name,
             repo_config::describe(reason),
             name

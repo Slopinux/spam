@@ -186,7 +186,10 @@ def basics(s):
     assert error["code"] == "repository" and "reading root metadata failed" in error["message"], error
     assert s.error(state, "repo", "add", "main", directory, "--root-sha256", "1" * 64)["code"] == "repository"
     error = s.error(state, "repo", "add", "other", directory, "--root-sha256", digest)
-    assert error["code"] == "repository" and "names another repository" in error["message"], error
+    assert error["code"] == "repository" and "its own name is main; add it with that name: spam repo add main" in error["message"], error
+    # Without any repository the message says so, and not that the package has no such version (#17).
+    error = s.error(state, "install", "hello")
+    assert error["code"] == "not-found" and "no repository to install it from; add one with spam repo add" in error["message"], error
     assert s.value(state, "repo", "list") == []
     link = s.base / "repo-link"
     if not link.exists():
@@ -440,7 +443,8 @@ def criterion9(s):
     directory, digest, state = fresh("expiring", expires=[now + 3, now + DAY, now + DAY])
     add(s, state, "c9", directory, digest)
     time.sleep(max(0, now + 4 - s.now()))
-    error = refused(state, ["install", "hello"], "unavailable", "timestamp metadata has expired")
+    error = refused(state, ["install", "hello"], "unavailable", "timestamp metadata has expired, or the clock of this computer is ahead")
+    assert "run spam update" in error["message"], error
     assert s.value(state, "repo", "list")[0]["reason"] == "expired:timestamp"
     assert s.value(state, "search", "hello")["skipped"][0]["reason"] == "expired:timestamp"
     assert s.error(state, "info", "hello")["code"] == "unavailable"

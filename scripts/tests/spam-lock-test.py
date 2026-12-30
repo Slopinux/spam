@@ -260,7 +260,7 @@ def lock_paths(s):
     assert s.names(state) == s.names(twin) == {("hello", "1.2.0"), ("libgreet", "1.1.0"), ("tool", "1.0.0")}
     assert s.value(state, "check")["ok"]
     out, _ = human(s, state, "lock")
-    assert out.startswith("plan: ") and "lock profile default: 3 package version(s) in" in out, out
+    assert out.startswith("plan:\n  write ") and "lock profile default: 3 package version(s) in" in out, out
     out, _ = human(s, state, "unlock", "--dry-run")
     assert "would unlock profile default" in out, out
     s.value(state, "unlock")

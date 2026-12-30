@@ -687,7 +687,7 @@ pub fn describe(e: Error) -> String {
             "{} metadata does not match the length and SHA-256 its signed listing gives",
             r(role)
         ),
-        Error::Expired(role) => format!("{} metadata has expired", r(role)),
+        Error::Expired(role) => format!("{} metadata has expired, or the clock of this computer is ahead", r(role)),
         Error::Clock => {
             "the system clock is earlier than trusted metadata allows (wrong clock)".to_string()
         }
@@ -698,7 +698,7 @@ pub fn describe(e: Error) -> String {
             "its saved trusted metadata state cannot be used (spam repo list names the file; remove the repository and add it again (with --ca FILE for an https:// repository), which forgets its rollback protection)".to_string()
         }
         Error::NoMetadata => {
-            "no complete verified metadata (run spam repo update)".to_string()
+            "no complete verified metadata (run spam update)".to_string()
         }
         Error::PackageLength => "the archive's length differs from the signed metadata".to_string(),
         Error::PackageDigest => "the archive's SHA-256 differs from the signed metadata".to_string(),

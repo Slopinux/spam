@@ -35,7 +35,7 @@ fn sample(words: &str) -> Option<Vec<&'static str>> {
             vec![static_word(words), "pkg"]
         }
         "use" => vec!["use", "pkg@1"],
-        "list" | "autoremove" | "check" | "update" => vec![static_word(words)],
+        "help" | "list" | "autoremove" | "check" | "update" => vec![static_word(words)],
         "owns" => vec!["owns", "bin/x"],
         "search" => vec!["search", "text"],
         "profile list" => vec!["profile", "list"],

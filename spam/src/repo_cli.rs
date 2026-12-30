@@ -408,7 +408,8 @@ pub fn add(
             if let RepoTransport::Http(h) = &mut transport {
                 h.pin_root(Some(*root_sha256));
             }
-            let anchored = repo_trust::bootstrap(name, root_sha256, &mut transport, now);
+            let mut real = String::new();
+            let anchored = repo_trust::bootstrap_named(name, root_sha256, &mut transport, now, &mut real);
             if let RepoTransport::Http(h) = &mut transport {
                 h.pin_root(None);
             }
@@ -424,6 +425,12 @@ pub fn add(
                             name,
                             repo_trust::MAX_ROOT_STEPS
                         ),
+                    ))
+                }
+                Err(MetaError::RepositoryName) => {
+                    return Err(repos::error(
+                        "repository",
+                        format!("repository {name} was not added: its own name is {real}; add it with that name: spam repo add {real} …"),
                     ))
                 }
                 Err(e) => return Err(refused(e, Some(&transport))),

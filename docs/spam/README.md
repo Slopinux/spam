@@ -721,6 +721,21 @@ looks at the profile and decides everything under it (exists, database, audit,
 package count, `--yes`), so a concurrent install into a profile that looked empty
 either gets `busy` or makes the removal need `--yes` (PR #110 review).
 
+### The plan and the messages (#17)
+
+Before a change SPAM prints what it will do, one short line for each step:
+
+```text
+plan:
+  update hello 1.0.0 -> 1.1.0
+  install libgreet@1.0.0
+  remove old@2.0.0
+```
+
+`plan: nothing to change` means that everything is as wanted already. With `--json` the plan is in the
+field `plan`, as before; scripts should read that. `spam help` lists all commands. After a mistake in
+the command line SPAM prints only what is wrong and names `spam help` (exit 2).
+
 ### Another system's root: `--sysroot DIR` (spam-001) and `spam bootstrap` (spam-002)
 
 Root can manage the system scope of a system that is not running, for example of a new disk
@@ -1954,7 +1969,9 @@ can populate it again after cleanup. The work area `STATE/build/` stays intact.
 $ spam cache clean --root STATE
 spam: spam cache clean would remove 2 file(s) (7551 bytes) from STATE/cache; cached builds must be rebuilt; an install fetches a removed archive again from its repository, which may no longer serve it; pass --yes to remove them (spam cache clean --dry-run --yes lists them)
 $ spam cache clean --yes --root STATE
-plan: [{"action":"remove-cached-archive","path":"cache/3a6648e0….slpkg","size":3770},{"action":"remove-cached-archive","path":"cache/f13fd1f8….slpkg","size":3781}]
+plan:
+  remove cached archive cache/3a6648e0….slpkg (3.6 KiB)
+  remove cached archive cache/f13fd1f8….slpkg (3.6 KiB)
 cache clean complete: removed 2 file(s) (7551 bytes) from STATE/cache
 ```
 

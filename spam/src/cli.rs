@@ -335,6 +335,9 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         }
         o.command = "install".to_string();
     }
+    if o.command == "help" && o.sysroot.is_none() {
+        return Ok(o); // `spam help install`, too: there is one text
+    }
     // Some(true): argument required, Some(false): none, None: optional.
     let wants = match o.command.as_str() {
         "install" | "remove" | "info" | "fetch-recipe" | "owns" | "files" | "verify" | "mark-explicit"
@@ -816,9 +819,51 @@ fn show_plan(o: &Options, plan: &Json) -> Result<()> {
     // Machine output stays one JSON document. Human output previews every change
     // before staging/publication and reports a failed output write before mutation.
     if !o.json {
-        outln!("plan: {}", json::to_string_terminal(plan)).map_err(|e| Error::Io(e.0))?;
+        outln!("{}", plan_text(plan)).map_err(|e| Error::Io(e.0))?;
     }
     Ok(())
+}
+/// The plan for people: one short line for each change. A version that takes the place of
+/// another one as the default is one line, although the plan has up to three entries for it.
+pub fn plan_text(plan: &Json) -> String {
+    let changes = match plan {
+        Json::Array(list) if !list.is_empty() => list.as_slice(),
+        _ => return "plan: nothing to change".to_string(),
+    };
+    let find = |action: &str, name: &str, version: &str| {
+        changes.iter().any(|c| field(c, "action") == action && field(c, "name") == name && field(c, "version") == version)
+    };
+    // The update of which `change` is a part: (from, to).
+    let update = |change: &Json| {
+        let name = field(change, "name");
+        let of = |c: &&Json| field(c, "action") == "default" && field(c, "name") == name;
+        let moved = changes.iter().find(of)?;
+        let (from, to) = (field(moved, "from"), field(moved, "to"));
+        let version = field(change, "version");
+        let part = match field(change, "action") {
+            "default" => true,
+            "install" => version == to,
+            "remove" => version == from,
+            _ => false,
+        };
+        (part && find("install", name, to) && find("remove", name, from)).then_some((from, to))
+    };
+    let mut lines = alloc::vec!["plan:".to_string()];
+    for change in changes {
+        let line = match update(change) {
+            Some((from, to)) if field(change, "action") == "install" => {
+                format!("update {} {} -> {}", field(change, "name"), from, to)
+            }
+            Some(_) => continue,
+            None => change_text(change),
+        };
+        lines.push(format!("  {}", crate::display::line(&line)));
+    }
+    lines.join("\n")
+}
+/// A text field of a plan entry, empty when it has none.
+fn field<'a>(change: &'a Json, key: &str) -> &'a str {
+    change.get(key).and_then(Json::as_str).unwrap_or("")
 }
 /// The plan of a database change plus its ~/.local/bin link changes.
 fn full_plan(old: &Database, new: &Database, links: Option<&LinkSync>) -> Json {
@@ -871,7 +916,10 @@ fn transaction_answer(
         if o.command == "build" {
             "install".to_string()
         } else {
-            format!("{} {}", o.command, o.argument.as_deref().unwrap_or(""))
+            match &o.argument {
+                Some(argument) => format!("{} {}", o.command, argument),
+                None => o.command.clone(),
+            }
         }
     });
     let summary = if o.dry {
@@ -1286,7 +1334,7 @@ fn profiles(o: &Options, target: &Target, hook: Hook) -> Result<()> {
             return output(o, value, &human);
         }
         Some("create") => {
-            show_plan(o, &Json::Array(alloc::vec![row(name, 0)]))?;
+            show_plan(o, &Json::Array(alloc::vec![database::object(&[("action", text("create-profile")), ("name", text(name))])]))?;
             profile::create(target, name, o.dry, hook)?;
             ("create-profile", 0)
         }
@@ -1607,14 +1655,37 @@ fn repositories(o: &Options, target: &Target, hook: Hook) -> Result<()> {
     output(o, answer.0, &answer.1)?;
     failure.map_or(Ok(()), Err)
 }
-/// One human line for a plan entry of `query::changes`.
+/// One human line for a plan entry.
 fn change_text(change: &Json) -> String {
-    let field = |k: &str| change.get(k).and_then(Json::as_str).unwrap_or("");
-    let identity = |v: &str| crate::versions::identity(field("name"), v);
+    let field = |k: &str| field(change, k);
+    let number = |k: &str| change.get(k).and_then(Json::as_u64).unwrap_or(0);
+    let identity = || crate::versions::identity(field("name"), field("version"));
+    let because = || match field("reason") {
+        "" => String::new(),
+        why => format!(" ({why})"),
+    };
     match field("action") {
         "default" => format!("default {} {} -> {}", field("name"), field("from"), field("to")),
-        action @ ("pin" | "unpin" | "install" | "replace" | "remove") => {
-            format!("{} {}", action, identity(field("version")))
+        // The same version: another reason or protection, or another archive.
+        "replace" => {
+            let protected = change.get("protected").and_then(Json::as_bool) == Some(true);
+            format!("change {} ({}{})", identity(), field("reason"), if protected { ", protected" } else { "" })
+        }
+        action @ ("pin" | "unpin" | "install" | "remove") => format!("{} {}", action, identity()),
+        "keep" => format!("keep {}{}", identity(), because()),
+        action @ ("link" | "unlink" | "adopt") => format!("{} {}", action, field("path")),
+        "release" => format!("leave {} alone{}", field("path"), because()),
+        "links-skipped" => field("reason").to_string(),
+        "remove-state" => format!("remove state {}", field("generation")),
+        "finish-removal" => format!("finish the removal of state {}", field("generation")),
+        "remove-package" => format!("free {} ({})", identity(), amount(number("bytes"))),
+        "remove-interrupted-package" => format!("free what an interrupted command left ({})", amount(number("bytes"))),
+        "create-profile" => format!("create profile {}", field("name")),
+        "remove-profile" => format!("remove profile {} with {} package(s)", field("name"), number("packages")),
+        "lock" => format!("write {}", field("path")),
+        "unlock" => format!("remove {}", field("path")),
+        action @ ("remove-cached-archive" | "remove-cached-build" | "remove-interrupted-write") => {
+            format!("{} {} ({})", action.replace('-', " "), field("path"), amount(number("size")))
         }
         other => other.to_string(),
     }
@@ -2369,7 +2440,7 @@ fn usage(json: bool, message: &str) -> i32 {
             )]))
         );
     } else {
-        let _ = errln!("spam: {}\n{}", crate::display::line(message), HELP);
+        let _ = errln!("spam: {}\nspam help lists all commands and options", crate::display::line(message));
     }
     2
 }

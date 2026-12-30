@@ -231,6 +231,17 @@ pub(crate) fn next_root(trusted: &Root, bytes: Vec<u8>, next: u64, now: u64) -> 
 /// root. The anchor may be expired: `update` walks forward from it to the newest
 /// root, and only that final root must be unexpired (TUF 5.3).
 pub fn bootstrap<T: Transport + ?Sized>(repository: &str, root_sha256: &[u8; 32], transport: &mut T, now: u64) -> Result<TrustedState, Error> {
+    bootstrap_named(repository, root_sha256, transport, now, &mut String::new())
+}
+
+/// `bootstrap`, which with `RepositoryName` also puts the name of the repository into `name`.
+pub fn bootstrap_named<T: Transport + ?Sized>(
+    repository: &str,
+    root_sha256: &[u8; 32],
+    transport: &mut T,
+    now: u64,
+    name: &mut String,
+) -> Result<TrustedState, Error> {
     for version in 1..=MAX_ROOT_STEPS {
         let bytes = match fetch(transport, &root_path(version), MAX_ROOT, Role::Root, false) {
             Err(Error::Missing(_)) => return Err(Error::Anchor),
@@ -248,6 +259,7 @@ pub fn bootstrap<T: Transport + ?Sized>(repository: &str, root_sha256: &[u8; 32]
             return Err(Error::Signature(Role::Root));
         }
         if doc.header.repository != repository {
+            *name = doc.header.repository.clone();
             return Err(Error::RepositoryName);
         }
         clock(now, doc.header.issued)?;
