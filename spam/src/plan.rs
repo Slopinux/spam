@@ -3,24 +3,72 @@
 //! then commits it with the single generation-pointer rename.
 use crate::{
     aliases,
-    database::{Database, Reason},
+    database::{self, Database, Reason, Record},
     fs::{Error, Result},
+    links::{KERNEL_LINK_LIMIT, TREE_LINKS},
     resolver,
     store::Store,
     versions::{self, Bare, Spec},
 };
-use alloc::{collections::BTreeSet, format, vec, vec::Vec};
+use alloc::{collections::BTreeSet, ffi::CString, format, vec, vec::Vec};
 use crate::{fs, scope};
 use sloplibc::ffi;
 
-impl Store {
-    // stage10 installs absolute links through the active profile. A link
-    // name need not match its target (e.g. /bin/passwd). Do not follow it.
-    fn system_roots(&self) -> Result<Vec<bool>> {
-        let mut roots = vec![false; self.db.packages.len()];
-        if self.path != scope::SYSTEM_STATE || self.target.profile != scope::DEFAULT {
-            return Ok(roots);
+/// Follows an absolute path as Linux does until what is left of it is below `prefix`. Returns
+/// that rest and the number of links before it; None if the path leads elsewhere or nowhere.
+fn into_tree(root: &fs::Fd, path: Vec<u8>, prefix: &[u8]) -> Result<Option<(Vec<u8>, usize)>> {
+    // `done` has no links any more. It is empty for the root, else it starts with a slash.
+    let (mut done, mut left, mut links) = (Vec::new(), path, 0);
+    loop {
+        let start = left.iter().position(|b| *b != b'/').unwrap_or(left.len());
+        left.drain(..start);
+        let whole = [&done[..], b"/", &left].concat();
+        if let Some(rest) = whole.strip_prefix(prefix) {
+            return Ok(Some((rest.to_vec(), links)));
         }
+        let end = left.iter().position(|b| *b == b'/').unwrap_or(left.len());
+        let name: Vec<u8> = left.drain(..end).collect();
+        match name.as_slice() {
+            b"" => return Ok(None),
+            b"." => continue,
+            b".." => {
+                done.truncate(done.iter().rposition(|b| *b == b'/').unwrap_or(0));
+                continue;
+            }
+            _ => {}
+        }
+        let next = [&done[..], b"/", &name].concat();
+        let place = CString::new(&next[1..]).map_err(|_| Error::Invalid("NUL in path"))?;
+        let stat = match fs::lstat_raw(root, &place) {
+            Err(Error::Io(ffi::ENOENT | fs::ENOTDIR | fs::ENAMETOOLONG)) => return Ok(None),
+            other => other?,
+        };
+        if stat.st_mode & ffi::S_IFMT != ffi::S_IFLNK {
+            done = next;
+            continue;
+        }
+        links += 1;
+        if links > KERNEL_LINK_LIMIT {
+            return Ok(None);
+        }
+        let target = root.readlink_raw(&place)?;
+        if target.starts_with(b"/") {
+            done.clear();
+        }
+        left = [target, left].concat(); // the rest is empty or starts with a slash
+    }
+}
+
+impl Store {
+    fn is_system(&self) -> bool {
+        self.path == scope::SYSTEM_STATE && self.target.profile == scope::DEFAULT
+    }
+    /// The paths of the active tree that links of the running system lead to, each with the
+    /// number of links on the way into the tree. stage10 installs absolute links through the
+    /// active profile (one link) and relative ones to these, such as /bin/ls -> slopbox (two).
+    /// A link name need not match its target (e.g. /bin/passwd).
+    fn system_links(&self) -> Result<BTreeSet<(Vec<u8>, usize)>> {
+        let root = fs::slash()?;
         let prefix = format!("{}/current/tree/", scope::profile_path(scope::SYSTEM_STATE, scope::DEFAULT));
         let mut targets = BTreeSet::new();
         for path in ["/", "/bin", "/libexec"] {
@@ -36,12 +84,20 @@ impl Store {
                     other => other?,
                 };
                 if stat.st_mode & ffi::S_IFMT == ffi::S_IFLNK {
-                    if let Some(target) = dir.readlink_raw(&name)?.strip_prefix(prefix.as_bytes()) {
-                        targets.insert(target.to_vec());
-                    }
+                    let link = [path.trim_end_matches('/').as_bytes(), b"/", name.to_bytes()].concat();
+                    targets.extend(into_tree(&root, link, prefix.as_bytes())?);
                 }
             }
         }
+        Ok(targets)
+    }
+    fn system_roots(&self) -> Result<Vec<bool>> {
+        let mut roots = vec![false; self.db.packages.len()];
+        if !self.is_system() {
+            return Ok(roots);
+        }
+        let links = self.system_links()?;
+        let targets: BTreeSet<&[u8]> = links.iter().map(|(target, _)| target.as_slice()).collect();
         for (root, p) in roots.iter_mut().zip(&self.db.packages) {
             *root = self.db.is_default(p)
                 && (p.name == "slopbase" || p.files.iter().any(|f| targets.contains(f.path.as_bytes())));
@@ -78,15 +134,60 @@ impl Store {
         self.audit()?;
         let at = versions::find(&self.db, spec, Bare::Unique)?;
         if !allow_system && self.system_roots()?[at] {
-            return Err(Error::Confirm(format!(
-                "{} is part of the running system; removing it may prevent boot. To remove it explicitly pass --allow-remove-system",
-                self.db.packages[at].name
-            )));
+            let used = &self.db.packages[at];
+            let others = self.db.packages.iter().any(|p| p.name == used.name && p.version != used.version);
+            return Err(Error::Confirm(match self.replacement(at)? {
+                Some(version) => format!(
+                    "{} is the version that the running system uses. To remove it, first switch to the other one: spam use {}",
+                    versions::identity(&used.name, &used.version), versions::identity(&used.name, version)
+                ),
+                None if others => format!(
+                    "{} is the version that the running system uses, and no other installed version can replace it; removing it may prevent boot. To remove it explicitly pass --allow-remove-system",
+                    versions::identity(&used.name, &used.version)
+                ),
+                None => format!(
+                    "{} is part of the running system; removing it may prevent boot. To remove it explicitly pass --allow-remove-system",
+                    used.name
+                ),
+            }));
         }
-        let mut db = self.db.clone();
+        self.without(&self.db, at)
+    }
+    fn without(&self, from: &Database, at: usize) -> Result<Database> {
+        let mut db = from.clone();
         let removed = db.packages.remove(at);
-        db.selections = versions::reselect(&self.db.selections, &db.packages, None)?;
+        db.selections = versions::reselect(&from.selections, &db.packages, None)?;
         self.validated_removal(db, Some(&self.metadata(&removed)?))
+    }
+    /// The newest other version that can take the place of record `at` in the running
+    /// system: `spam use` accepts it, every link of the system then still leads to a
+    /// regular file with at least the same permissions, and `at` can be removed after it.
+    fn replacement(&self, at: usize) -> Result<Option<&str>> {
+        let used = &self.db.packages[at];
+        let links = self.system_links()?;
+        // TREE_LINKS is what one link into the tree leaves. More of them leave less.
+        let leads = |tree: &database::Tree, (target, before): &(Vec<u8>, usize)| {
+            database::resolve_within(tree, core::str::from_utf8(target).ok()?, (TREE_LINKS + 1).checked_sub(*before)?)
+        };
+        let file = |tree: &database::Tree, link: &(Vec<u8>, usize)| {
+            tree.get(leads(tree, link)?.as_str()).filter(|(_, f)| f.kind == "file").map(|(_, f)| f.mode)
+        };
+        let old = self.db.owners()?;
+        for (i, p) in self.db.packages.iter().enumerate().rev() {
+            if p.name != used.name || p.version == used.version {
+                continue;
+            }
+            let Ok(db) = self.selected(i, false) else { continue };
+            let new = db.owners()?;
+            // A link that leads nowhere already is no reason against a version.
+            let kept = links.iter().filter(|link| leads(&old, link).is_some()).all(|link| {
+                matches!((file(&old, link), file(&new, link)), (Some(a), Some(b)) if a & !b == 0)
+            });
+            if kept && self.without(&db, at).is_ok() {
+                return Ok(Some(&p.version));
+            }
+        }
+        Ok(None)
     }
     /// Keep system roots and their dependencies even after mark-dependency.
     pub fn plan_autoremove(&self) -> Result<Database> {
@@ -137,22 +238,24 @@ impl Store {
     /// validated before anything is staged.
     pub fn plan_select(&self, spec: &Spec, pin: bool) -> Result<Database> {
         self.audit()?;
-        let at = versions::find(&self.db, spec, Bare::Default)?;
-        let version = self.db.packages[at].version.clone();
+        self.selected(versions::find(&self.db, spec, Bare::Default)?, pin)
+    }
+    fn selected(&self, at: usize, pin: bool) -> Result<Database> {
+        let Record { name, version, .. } = &self.db.packages[at];
         let mut db = self.db.clone();
         let s = db
             .selections
             .iter_mut()
-            .find(|s| s.name == spec.name)
+            .find(|s| s.name == *name)
             .ok_or(Error::Invalid("database selection"))?;
-        if s.pinned && s.default != version {
+        if s.pinned && s.default != *version {
             return Err(Error::Pinned(format!(
                 "{} is pinned; run spam unpin {} first",
                 versions::identity(&s.name, &s.default),
                 s.name
             )));
         }
-        s.default = version;
+        s.default = version.clone();
         s.pinned |= pin;
         self.validated(db)
     }

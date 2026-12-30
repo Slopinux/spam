@@ -426,7 +426,7 @@ pub(super) fn arguments(rng: &mut Rng, count: u64, accepted: &mut usize) -> Resu
             return Err(format!("another system's root accepted with a second target or --build {}", i));
         }
         if has(b"--sysroot")
-            && !(matches!(command, b"install" | b"import" | b"list" | b"check" | b"update")
+            && !(matches!(command, b"install" | b"import" | b"list" | b"check" | b"update" | b"history" | b"rollback")
                 || command == b"lock" && has(b"--dry-run")
                 || command == b"repo" && matches!(words.get(1).copied(), Some(b"add" | b"remove" | b"list" | b"update")))
         {

@@ -448,6 +448,13 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   the real image's (43 entries), under TCG. Mutants: the caller's IDs mapped instead
   of 7000 (the 8 build-ID checks), the `/bin` check removed (all 14), any symbolic
   link target accepted (the three link checks and "no refused run"): all caught.
+- Programs of packages in `/bin` (spam-006): the suite puts slopsh and slopbox into a store
+  as an installed system has them. A script runs, sees the names of `/bin` and nothing of the
+  store, and can change neither a program nor a link. Refused: every other link, an entry of
+  the tree that leads elsewhere, and a file or directory on the way that the user, a group or
+  everybody could change. `run-test-spam-build` does it with real packages: root installs one
+  with the shell and slopbox, `/bin` gets links to it, and the user's build gives the same
+  bytes as before.
 - Not testable as an ordinary user in QEMU, so covered otherwise: a security module
   refusing the ID-map writes (no AppArmor/SELinux in the images; the mapping is a
   table check in the host suite); the caller dying in the short window between the
@@ -1630,6 +1637,10 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   with an error and a SIGKILL at each of rollback's 12 and clean's 8 checkpoints
   (after every cut `check` passes, the history is a chain of the kept states plus
   an unbroken newer part of the removed ones, and a retry reaches the new state).
+  `store_space()` (spam-008): `clean` keeps a package that a state, another profile, a
+  lockfile or a held object needs, frees it afterwards with exactly the reported size, refuses
+  unknown and modified entries with nothing changed, and finishes after an error and a
+  SIGKILL at each of 20 checkpoints, with every kept state still complete.
   After the independent review (2026-12-12): the symbolic-link cases check
   `invalid` and the path; a listed generation replaced by a link to an identical
   copy; a damaged listed state (database missing, garbage, or another state's)
@@ -2044,7 +2055,7 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   --install` of a new version (`locked`); with build-dependency store objects,
   cached archives, a build-cache entry, a leftover build directory and a
   `.spam-build-` temporary file, `doctor` (also `--fix --yes`) reports and changes
-  nothing, `clean` leaves them, `cache clean` empties both cache directories, and
+  nothing, `clean` frees only the build dependency (spam-008), `cache clean` empties both cache directories, and
   `clean` and `cache clean` during a held build leave its objects and the build
   finishes. `cache_contention()` holds a writer at publication, checks cleanup
   returns `busy` and a second build waits at lookup or publication, and separately
@@ -2074,6 +2085,12 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
     directories into the live system. The whole live system, with times and inodes, is unchanged;
   - an error and a kill at every checkpoint of an install into an empty and a filled target;
   - the target moved and used as `/`: `check`, `verify`, running a program, `upgrade`, `rollback`.
+  - `full_disk` (#15): `repo add` whose writes fail in the middle leaves no file, and `check`,
+    `doctor --fix` and `update` remove the file that spam 0.2.1 left;
+  - `repair` (spam-007): a target that lost all packages gets them back with `rollback` from outside
+    and runs its program. `--root` with its state directory is refused, and so is a moved one. 25
+    commands, also for a profile without packages, leave the whole state as it was, with a pending
+    pointer and an unfinished repository file in it (`spam-build` has the same for `spam build`);
 - `run-test-spam-repo` (`tests/spam/sysroot-steps.rs`) does in QEMU what needs real root: a new
   filesystem, the running system's directories bind-mounted into a target or as one, a directory of
   an ordinary user, then the filesystem mounted elsewhere, entered with `chroot`, upgraded and

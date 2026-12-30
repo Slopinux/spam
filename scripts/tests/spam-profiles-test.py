@@ -164,7 +164,7 @@ def released_links(c):
     (h.bindir / "relgamma").unlink()
     (h.bindir / "relgamma").symlink_to(c["scratch"] / "elsewhere")
     out = h.run("mark-explicit", "relalpha", json_output=False).stdout.decode()
-    assert '"action":"release"' in out and '"name":"relgamma"' in out and '"reason":"replaced"' in out, out
+    assert "\n  change relalpha@1.0.0 (explicit)\n  leave " in out and "/relgamma alone (replaced)\n" in out, out
     assert os.readlink(h.bindir / "relgamma") == str(c["scratch"] / "elsewhere")
     # Removing the package leaves the user's entry alone.
     h.val("remove", "reldelta")
@@ -1019,7 +1019,7 @@ def test(c):
         plan = mval("remove", "beta", "--dry-run")["plan"]
         assert {"action": "unlink", "name": "beta", "path": f"{bindir}/beta"} in plan
         out = mine("remove", "beta", json_output=False).stdout.decode()
-        assert '"action":"unlink"' in out
+        assert f"plan:\n  remove beta@1.0.0\n  unlink {bindir}/beta\n" in out, out
         assert "beta" not in links() and record()["links"] == ["alpha"]
         # A version switch keeps the stable link and relinks only changed names.
         mval("install", multi1, "--key", key)

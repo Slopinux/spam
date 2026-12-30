@@ -129,7 +129,7 @@ def basics(s):
     assert s.snapshot(state) == before
     # Human output prints the plan before anything is staged.
     out, _ = human(s, state, "upgrade", "--dry-run")
-    assert out.startswith("plan: ") and "upgrade hello 1.0.0 -> 1.1.0" in out, out
+    assert out.startswith("plan:\n  update hello 1.0.0 -> 1.1.0\n") and "\nwould upgrade; active files" in out and "upgrade hello 1.0.0 -> 1.1.0" in out, out
     done = s.value(state, "upgrade")
     assert done["changed"] and done["kept"] == [] and done["held"] == [], done
     assert s.names(state) == {("hello", "1.1.0"), ("libgreet", "1.1.0")}, s.names(state)

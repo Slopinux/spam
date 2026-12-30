@@ -820,6 +820,119 @@ fn system(c: &mut Checks) -> Result<()> {
     spam_as(c, None, &["autoremove"], 0, "keep programs even without slopbase");
     spam_as(c, None, &["remove", "essential", "--yes"], 1, "refuse the program linked in /bin");
     spam_as(c, None, &["info", "essential"], 0, "the running system still has the program");
+    // With a second version the safe way is to switch first, and the refusal says so.
+    let second = meta("essential", "0.9.0").replace("runtime = []", "runtime = ['support']");
+    files[1].path = "bin/essential".into();
+    input.write_new("essential-second.slpkg", &package::build(&second, &files, &fixture::SEED)?)?;
+    spam_as(c, None, &["install", "/input/essential-second.slpkg", "--key", key], 0, "install a second version");
+    spam_as(c, None, &["use", "essential@1.0.0"], 0, "the running system uses the first version");
+    let refusal = spawn_with(None, "/bin/slopsh",
+        &["-c", "/bin/spam remove essential@1.0.0 --yes 2>/input/refusal-second"], &ROOT_ENV, None)?;
+    c.check(refusal == status(1), "refuse the version in use");
+    let message = input.read("refusal-second", 4096, false)?;
+    let advice = b"spam use essential@0.9.0";
+    c.check(message.windows(advice.len()).any(|w| w == advice), "the refusal names the switch to the other version");
+    // A version without the linked program (older than the good one), one where it cannot be
+    // run and one where it is a link to such a file (both newer) are never named.
+    let mut worse = files.clone();
+    worse[1].path = "bin/essential-other".into();
+    let mut plain = files.clone();
+    plain[1].mode = 0o644;
+    let mut link = worse.clone();
+    link[1].mode = 0o644;
+    link.insert(1, package::Entry { path: "bin/essential".into(), mode: 0o777, content: package::Content::Symlink("essential-other".into()) });
+    for (version, content) in [("0.8.0", &worse), ("0.9.2", &plain), ("0.9.3", &link)] {
+        let text = meta("essential", version).replace("runtime = []", "runtime = ['support']");
+        input.write_new("essential-worse.slpkg", &package::build(&text, content, &fixture::SEED)?)?;
+        spam_as(c, None, &["install", "/input/essential-worse.slpkg", "--key", key], 0, "install a version that does not fit");
+        input.unlink("essential-worse.slpkg")?;
+    }
+    spam_as(c, None, &["use", "essential@1.0.0"], 0, "the running system uses the first version again");
+    let refusal = spawn_with(None, "/bin/slopsh",
+        &["-c", "/bin/spam remove essential@1.0.0 --yes 2>/input/refusal-fit"], &ROOT_ENV, None)?;
+    c.check(refusal == status(1), "refuse the version in use beside versions that do not fit");
+    let message = input.read("refusal-fit", 4096, false)?;
+    c.check(message.windows(advice.len()).any(|w| w == advice), "the refusal names the version that fits");
+    c.check(!message.windows(6).any(|w| w == b"@0.8.0" || w == b"@0.9.2" || w == b"@0.9.3"),
+        "and none that would break the link");
+    spam_as(c, None, &["remove", "essential@0.9.0"], 0, "remove the only version that fits");
+    let refusal = spawn_with(None, "/bin/slopsh",
+        &["-c", "/bin/spam remove essential@1.0.0 --yes 2>/input/refusal-none"], &ROOT_ENV, None)?;
+    c.check(refusal == status(1), "refuse the version in use when none fits");
+    let message = input.read("refusal-none", 4096, false)?;
+    c.check(!message.windows(8).any(|w| w == b"spam use"), "the refusal names no switch then");
+    c.check(message.windows(21).any(|w| w == b"--allow-remove-system"), "but the deliberate way");
+    for version in ["essential@0.8.0", "essential@0.9.2", "essential@0.9.3"] {
+        spam_as(c, None, &["remove", version], 0, "a version that is not in use can be removed");
+    }
+    // Linux follows 40 links in one lookup. Three of them are outside the tree: /bin/essential,
+    // `current` and the file's link into the store. A link to that link, as /bin/ls is one to
+    // slopbox, is the fourth.
+    for count in [36, 37, 38] {
+        let mut chain = files[..1].to_vec();
+        for i in 0..count {
+            let path = if i == 0 { "bin/essential".into() } else { alloc::format!("bin/node{:02}", i) };
+            let next = package::Content::Symlink(alloc::format!("node{:02}", i + 1));
+            chain.push(package::Entry { path, mode: 0o777, content: next });
+        }
+        chain.push(package::Entry { path: alloc::format!("bin/node{}", count), ..files[1].clone() });
+        let text = meta("essential", &alloc::format!("0.{}.0", count)).replace("runtime = []", "runtime = ['support']");
+        input.write_new("essential-chain.slpkg", &package::build(&text, &chain, &fixture::SEED)?)?;
+        spam_as(c, None, &["install", "/input/essential-chain.slpkg", "--key", key], 0, "install a version with a chain of links");
+        input.unlink("essential-chain.slpkg")?;
+    }
+    let runs = |name: &str| Ok::<bool, Error>(spawn_with(None, name, &[], &ROOT_ENV, None)? == 0);
+    // The version that the refusal names, or None.
+    let named = |used: &str| -> Result<Option<Vec<u8>>> {
+        let command = alloc::format!("/bin/spam remove essential@{} --yes 2>/input/refusal-chain", used);
+        if spawn_with(None, "/bin/slopsh", &["-c", &command], &ROOT_ENV, None)? != status(1) {
+            return Err(Error::Invalid("remove was not refused"));
+        }
+        let message = input.read("refusal-chain", 4096, false)?;
+        input.unlink("refusal-chain")?;
+        let start = b"spam use essential@";
+        Ok(message.windows(start.len()).position(|w| w == start).map(|at| {
+            message[at + start.len()..].iter().copied().take_while(|b| b.is_ascii_digit() || *b == b'.').collect()
+        }))
+    };
+    bin.link("alias", "essential")?;
+    spam_as(c, None, &["use", "essential@0.38.0"], 0, "`use` takes 38 links in the tree");
+    spam_as(c, None, &["check"], 0, "and so does `check`");
+    c.check(!runs("/bin/essential")? && !runs("/bin/alias")?, "but Linux does not follow 41 links");
+    spam_as(c, None, &["use", "essential@0.37.0"], 0, "use the version with 37 links in the tree");
+    c.check(runs("/bin/essential")? && !runs("/bin/alias")?, "Linux follows 40 links, and the alias is one more");
+    spam_as(c, None, &["use", "essential@0.36.0"], 0, "use the version with 36 links in the tree");
+    c.check(runs("/bin/essential")? && runs("/bin/alias")?, "that is short enough for the alias too");
+    spam_as(c, None, &["use", "essential@1.0.0"], 0, "the running system uses the first version once more");
+    c.check(named("1.0.0")?.as_deref() == Some(b"0.36.0"), "with the alias the refusal names 36 links");
+    bin.unlink("alias")?;
+    c.check(named("1.0.0")?.as_deref() == Some(b"0.37.0"), "without it 37 links");
+    // Two links before it, one with `..` and one with an absolute path. It leads to the same file.
+    bin.link("alias", "../bin/./far")?;
+    bin.link("far", "/bin/essential")?;
+    c.check(named("1.0.0")?.is_none(), "an alias of an alias leaves only 35");
+    bin.unlink("far")?;
+    c.check(named("1.0.0")?.as_deref() == Some(b"0.37.0"), "an alias that leads nowhere does not count");
+    bin.unlink("alias")?;
+    spam_as(c, None, &["remove", "essential@0.36.0"], 0, "remove the shortest chain");
+    bin.link("alias", "essential")?;
+    c.check(named("1.0.0")?.is_none(), "no version is short enough for the alias now");
+    // The alias is broken with 37 links already, but the direct link is not.
+    spam_as(c, None, &["use", "essential@0.37.0"], 0, "use 37 links with the alias");
+    c.check(named("0.37.0")?.as_deref() == Some(b"1.0.0"), "the version without a chain can take its place");
+    spam_as(c, None, &["pin", "essential@0.37.0"], 0, "pin the version in use");
+    c.check(named("0.37.0")?.is_none(), "no switch is named for a pinned version");
+    spam_as(c, None, &["unpin", "essential"], 0, "unpin it");
+    spam_as(c, None, &["use", "essential@1.0.0"], 0, "back to the version without a chain");
+    bin.unlink("alias")?;
+    spam_as(c, None, &["remove", "essential@0.37.0"], 0, "remove the chain that works");
+    c.check(named("1.0.0")?.is_none(), "the refusal names no switch to the longest chain");
+    spam_as(c, None, &["remove", "essential@0.38.0"], 0, "remove the longest chain");
+    spam_as(c, None, &["install", "/input/essential-second.slpkg", "--key", key], 0, "install the good version again");
+    spam_as(c, None, &["use", "essential@1.0.0"], 0, "stay on the first version");
+    spam_as(c, None, &["use", "essential@0.9.0"], 0, "follow the advice");
+    spam_as(c, None, &["remove", "essential@1.0.0"], 0, "the version that is not in use can be removed");
+    spam_as(c, None, &["remove", "essential@0.9.0", "--yes"], 1, "the last version is still refused");
     spam_as(c, None, &["info", "support"], 0, "keep the program dependency without slopbase");
     spam_as(c, None, &["remove", "essential", "--allow-remove-system", "--dry-run"], 0,
         "an explicit override can be previewed");

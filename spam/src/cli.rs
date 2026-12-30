@@ -6,13 +6,16 @@ use crate::{
     database::{self, Database, Reason},
     fs::{self, Error, Result},
     install::{Inputs, Prepared, Request},
+    history::Cleanup,
     json::{self, Json},
     lockfile::{Lock, Rule, MAX_LOCK},
     cache_clean, config, doctor, env_shell, package, profile, query, recipe, repo_cli, repo_config, repos,
     scope::{self, Target},
     sysroot,
     links::{self, LinkSync},
+    progress::amount,
     store::{self, Access, Hook, Store},
+    store_clean::{self, Cleaning},
     versions::Spec,
 };
 use alloc::{
@@ -52,7 +55,8 @@ Repositories (per scope, in the order added; the first that has a name wins):
           repo remove --forget NAME also forgets its kept trusted state.
 History: history (also: transaction list), rollback [ID], clean [--yes].
 rollback publishes a new state equal to the state before the current one, or to state ID
-from spam history; clean removes the states older than the current one and the 3 before it.
+from spam history; clean removes the states older than the current one and the 3 before it, and
+packages in the store that no profile, state or lockfile needs any more, and says what that frees.
 Cache (per scope): cache clean [--dry-run] --yes removes downloads and cached user builds.
 VERSION is exact or a series (1, 1.2); a bare NAME means the default version.
 An install argument containing '/' or ending in .slpkg is a local archive;
@@ -65,7 +69,8 @@ Each profile has STATE/profiles/NAME/current/tree/ and current/aliases/NAME@VERS
 --profile NAME selects one (default: default). --root DIR selects another state directory.
 --sysroot DIR (root only) selects the system scope of another system whose root is mounted at
 DIR, for example a new disk: its state is DIR/var/lib/spam and works once DIR is /. For install,
-import, list, verify, check, lock --dry-run, update and repo add, remove, list and update.
+import, list, verify, check, history, rollback, lock --dry-run, update and repo add, remove, list
+and update. A system that does not start is repaired with --sysroot DIR rollback.
 bootstrap DIR REQUEST is another spelling of --sysroot DIR install REQUEST.
 Local candidates: --with FILE.slpkg (repeatable); --with-optional enables optional dependencies.
 Dependency commands: deps NAME[@VERSION], rdeps NAME[@VERSION], graph NAME[@VERSION], autoremove.
@@ -330,6 +335,9 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         }
         o.command = "install".to_string();
     }
+    if o.command == "help" && o.sysroot.is_none() {
+        return Ok(o); // `spam help install`, too: there is one text
+    }
     // Some(true): argument required, Some(false): none, None: optional.
     let wants = match o.command.as_str() {
         "install" | "remove" | "info" | "fetch-recipe" | "owns" | "files" | "verify" | "mark-explicit"
@@ -514,13 +522,13 @@ fn sysroot_arguments(o: &mut Options) -> core::result::Result<(), String> {
         return Err("--sysroot does not work with install --build: spam never builds a recipe as root".to_string());
     }
     let accepted = match o.command.as_str() {
-        "install" | "import" | "list" | "verify" | "check" | "update" => true,
+        "install" | "import" | "list" | "verify" | "check" | "update" | "history" | "transaction" | "rollback" => true,
         "repo" => matches!(o.sub.as_deref(), Some("add" | "remove" | "list" | "update")),
         "lock" => o.dry,
         _ => false,
     };
     if !accepted {
-        return Err("--sysroot works with install, import, list, verify, check, lock --dry-run, update and repo add, remove, list or update".to_string());
+        return Err("--sysroot works with install, import, list, verify, check, history, rollback, lock --dry-run, update and repo add, remove, list or update".to_string());
     }
     o.system = true;
     o.sysroot = Some(path);
@@ -811,9 +819,51 @@ fn show_plan(o: &Options, plan: &Json) -> Result<()> {
     // Machine output stays one JSON document. Human output previews every change
     // before staging/publication and reports a failed output write before mutation.
     if !o.json {
-        outln!("plan: {}", json::to_string_terminal(plan)).map_err(|e| Error::Io(e.0))?;
+        outln!("{}", plan_text(plan)).map_err(|e| Error::Io(e.0))?;
     }
     Ok(())
+}
+/// The plan for people: one short line for each change. A version that takes the place of
+/// another one as the default is one line, although the plan has up to three entries for it.
+pub fn plan_text(plan: &Json) -> String {
+    let changes = match plan {
+        Json::Array(list) if !list.is_empty() => list.as_slice(),
+        _ => return "plan: nothing to change".to_string(),
+    };
+    let find = |action: &str, name: &str, version: &str| {
+        changes.iter().any(|c| field(c, "action") == action && field(c, "name") == name && field(c, "version") == version)
+    };
+    // The update of which `change` is a part: (from, to).
+    let update = |change: &Json| {
+        let name = field(change, "name");
+        let of = |c: &&Json| field(c, "action") == "default" && field(c, "name") == name;
+        let moved = changes.iter().find(of)?;
+        let (from, to) = (field(moved, "from"), field(moved, "to"));
+        let version = field(change, "version");
+        let part = match field(change, "action") {
+            "default" => true,
+            "install" => version == to,
+            "remove" => version == from,
+            _ => false,
+        };
+        (part && find("install", name, to) && find("remove", name, from)).then_some((from, to))
+    };
+    let mut lines = alloc::vec!["plan:".to_string()];
+    for change in changes {
+        let line = match update(change) {
+            Some((from, to)) if field(change, "action") == "install" => {
+                format!("update {} {} -> {}", field(change, "name"), from, to)
+            }
+            Some(_) => continue,
+            None => change_text(change),
+        };
+        lines.push(format!("  {}", crate::display::line(&line)));
+    }
+    lines.join("\n")
+}
+/// A text field of a plan entry, empty when it has none.
+fn field<'a>(change: &'a Json, key: &str) -> &'a str {
+    change.get(key).and_then(Json::as_str).unwrap_or("")
 }
 /// The plan of a database change plus its ~/.local/bin link changes.
 fn full_plan(old: &Database, new: &Database, links: Option<&LinkSync>) -> Json {
@@ -866,7 +916,10 @@ fn transaction_answer(
         if o.command == "build" {
             "install".to_string()
         } else {
-            format!("{} {}", o.command, o.argument.as_deref().unwrap_or(""))
+            match &o.argument {
+                Some(argument) => format!("{} {}", o.command, argument),
+                None => o.command.clone(),
+            }
         }
     });
     let summary = if o.dry {
@@ -1281,7 +1334,7 @@ fn profiles(o: &Options, target: &Target, hook: Hook) -> Result<()> {
             return output(o, value, &human);
         }
         Some("create") => {
-            show_plan(o, &Json::Array(alloc::vec![row(name, 0)]))?;
+            show_plan(o, &Json::Array(alloc::vec![database::object(&[("action", text("create-profile")), ("name", text(name))])]))?;
             profile::create(target, name, o.dry, hook)?;
             ("create-profile", 0)
         }
@@ -1602,20 +1655,43 @@ fn repositories(o: &Options, target: &Target, hook: Hook) -> Result<()> {
     output(o, answer.0, &answer.1)?;
     failure.map_or(Ok(()), Err)
 }
-/// One human line for a plan entry of `query::changes`.
+/// One human line for a plan entry.
 fn change_text(change: &Json) -> String {
-    let field = |k: &str| change.get(k).and_then(Json::as_str).unwrap_or("");
-    let identity = |v: &str| crate::versions::identity(field("name"), v);
+    let field = |k: &str| field(change, k);
+    let number = |k: &str| change.get(k).and_then(Json::as_u64).unwrap_or(0);
+    let identity = || crate::versions::identity(field("name"), field("version"));
+    let because = || match field("reason") {
+        "" => String::new(),
+        why => format!(" ({why})"),
+    };
     match field("action") {
         "default" => format!("default {} {} -> {}", field("name"), field("from"), field("to")),
-        action @ ("pin" | "unpin" | "install" | "replace" | "remove") => {
-            format!("{} {}", action, identity(field("version")))
+        // The same version: another reason or protection, or another archive.
+        "replace" => {
+            let protected = change.get("protected").and_then(Json::as_bool) == Some(true);
+            format!("change {} ({}{})", identity(), field("reason"), if protected { ", protected" } else { "" })
+        }
+        action @ ("pin" | "unpin" | "install" | "remove") => format!("{} {}", action, identity()),
+        "keep" => format!("keep {}{}", identity(), because()),
+        action @ ("link" | "unlink" | "adopt") => format!("{} {}", action, field("path")),
+        "release" => format!("leave {} alone{}", field("path"), because()),
+        "links-skipped" => field("reason").to_string(),
+        "remove-state" => format!("remove state {}", field("generation")),
+        "finish-removal" => format!("finish the removal of state {}", field("generation")),
+        "remove-package" => format!("free {} ({})", identity(), amount(number("bytes"))),
+        "remove-interrupted-package" => format!("free what an interrupted command left ({})", amount(number("bytes"))),
+        "create-profile" => format!("create profile {}", field("name")),
+        "remove-profile" => format!("remove profile {} with {} package(s)", field("name"), number("packages")),
+        "lock" => format!("write {}", field("path")),
+        "unlock" => format!("remove {}", field("path")),
+        action @ ("remove-cached-archive" | "remove-cached-build" | "remove-interrupted-write") => {
+            format!("{} {} ({})", action.replace('-', " "), field("path"), amount(number("size")))
         }
         other => other.to_string(),
     }
 }
-/// `spam history`, `spam transaction list` (the same list, owners' answer 3),
-/// `spam rollback [ID]` and `spam clean` (Stage 8 #12 part 1, D-131).
+/// `spam history`, `spam transaction list` (the same list, owners' answer 3) and
+/// `spam rollback [ID]` (Stage 8 #12 part 1, D-131).
 fn history(o: &Options, target: &Target, hook: Hook) -> Result<()> {
     let access = if is_mutation(&o.command) && !o.dry {
         Access::Write
@@ -1650,68 +1726,6 @@ fn history(o: &Options, target: &Target, hook: Hook) -> Result<()> {
                 Some(format!("rollback to {}", restored)),
             );
             output(o, with_field(value, "restored", text(&restored)), &human)
-        }
-        "clean" => {
-            let current = store.as_ref().map(|s| s.db.id.clone()).unwrap_or_default();
-            let cleanup = match &store {
-                Some(s) => {
-                    if !o.dry {
-                        hook("locked")?;
-                    }
-                    s.plan_clean()?
-                }
-                None => crate::history::Cleanup {
-                    kept: Vec::new(),
-                    remove: Vec::new(),
-                    retired: Vec::new(),
-                    unlisted: Vec::new(),
-                },
-            };
-            let changed = cleanup.changes();
-            if changed && !o.yes {
-                return Err(Error::Confirm(format!(
-                    "spam clean would remove {} earlier state(s) of profile {} ({} kept); pass --yes to remove them (spam clean --dry-run --yes lists them)",
-                    cleanup.remove.len() + cleanup.retired.len(),
-                    target.profile,
-                    cleanup.kept.len()
-                )));
-            }
-            let plan = cleanup.plan();
-            show_plan(o, &plan)?;
-            if let (Some(s), true, false) = (&store, changed, o.dry) {
-                s.apply_clean(&cleanup, hook)?;
-            }
-            let ids = |list: &[String]| Json::Array(list.iter().map(|i| text(i)).collect());
-            let path = format!("{}/current/tree", target.shown_profile());
-            let value = database::object(&[
-                ("plan", plan),
-                ("ok", Json::Bool(true)),
-                ("changed", Json::Bool(changed && !o.dry)),
-                ("dry_run", Json::Bool(o.dry)),
-                ("would_change", Json::Bool(changed)),
-                ("generation", text(&current)),
-                ("kept", ids(&cleanup.kept)),
-                ("unlisted", ids(&cleanup.unlisted)),
-                ("path", text(&path)),
-                ("profile", text(&target.profile)),
-                ("scope", text(target.kind.text())),
-            ]);
-            let mut human = if o.dry {
-                format!("would remove {} earlier state(s)", cleanup.remove.len() + cleanup.retired.len())
-            } else if changed {
-                format!("clean complete: removed {} earlier state(s)", cleanup.remove.len() + cleanup.retired.len())
-            } else {
-                "no change".to_string()
-            };
-            human = format!("{}; kept {} state(s)", human, cleanup.kept.len());
-            if !cleanup.unlisted.is_empty() {
-                let line = crate::display::line(&format!(
-                    "not removed (not states listed by spam history): {}",
-                    cleanup.unlisted.join(", ")
-                ));
-                human = format!("{}\n{}", human, line);
-            }
-            output(o, value, &human)
         }
         _ => {
             let rows = match &store {
@@ -1772,6 +1786,92 @@ fn history(o: &Options, target: &Target, hook: Hook) -> Result<()> {
             output(o, value, &lines.join("\n"))
         }
     }
+}
+/// `spam clean` (D-131, spam-008): the older states of the profile, then the packages of the
+/// scope's store that nothing needs after that.
+fn clean(o: &Options, target: &Target, hook: Hook) -> Result<()> {
+    let opened = store::open_scope(target, if o.dry { Access::Read } else { Access::Write })?;
+    let store = &opened.store;
+    if opened.root.is_some() && !o.dry {
+        hook("locked")?;
+    }
+    let states = match store {
+        Some(s) => s.plan_clean()?,
+        None => Cleanup::default(),
+    };
+    let packages = match &opened.root {
+        Some(root) => store_clean::plan(target, root, &states.remove)?,
+        None => Cleaning::default(),
+    };
+    let count = states.remove.len() + states.retired.len();
+    let what = |bytes: &str| {
+        let interrupted = match packages.interrupted.len() {
+            0 => String::new(),
+            n => format!(" and what {n} interrupted command(s) left in the store"),
+        };
+        format!(
+            "{} earlier state(s) of profile {}, {} package(s) that nothing needs{}: {}{}",
+            count, target.profile, packages.unused.len(), interrupted, amount(packages.bytes()), bytes
+        )
+    };
+    let changed = states.changes() || packages.changes();
+    if changed && !o.yes {
+        return Err(Error::Confirm(format!(
+            "spam clean would remove {}; {} state(s) stay for spam rollback; pass --yes to remove them (spam clean --dry-run --yes lists them)",
+            what(" of packages"), states.kept.len()
+        )));
+    }
+    let mut plan = states.plan();
+    plan.extend(packages.plan());
+    let plan = Json::Array(plan);
+    show_plan(o, &plan)?;
+    if changed && !o.dry {
+        if let Some(s) = store {
+            s.apply_clean(&states, hook)?;
+        }
+        if let Some(root) = &opened.root {
+            store_clean::apply(&packages, target, root, hook)?;
+        }
+    }
+    let ids = |list: &[String]| Json::Array(list.iter().map(|i| text(i)).collect());
+    let value = database::object(&[
+        ("plan", plan),
+        ("ok", Json::Bool(true)),
+        ("changed", Json::Bool(changed && !o.dry)),
+        ("dry_run", Json::Bool(o.dry)),
+        ("would_change", Json::Bool(changed)),
+        ("generation", text(store.as_ref().map_or("", |s| &s.db.id))),
+        ("kept", ids(&states.kept)),
+        ("unlisted", ids(&states.unlisted)),
+        ("bytes", Json::from_u64(packages.bytes())),
+        ("waiting_packages", Json::from_u64(packages.waiting.0 as u64)),
+        ("waiting_bytes", Json::from_u64(packages.waiting.1)),
+        ("path", text(&format!("{}/current/tree", target.shown_profile()))),
+        ("profile", text(&target.profile)),
+        ("scope", text(target.kind.text())),
+    ]);
+    let summary = if o.dry && changed {
+        format!("would remove {}", what(" would be free"))
+    } else if changed {
+        format!("clean complete: removed {}", what(" freed"))
+    } else {
+        "no change".to_string()
+    };
+    let mut human = crate::display::line(&format!("{}; kept {} state(s)", summary, states.kept.len()));
+    if packages.waiting.0 > 0 {
+        human.push_str(&format!(
+            "
+{} package(s) that are not installed any more stay for spam rollback or a lock: {}",
+            packages.waiting.0,
+            amount(packages.waiting.1)
+        ));
+    }
+    if !states.unlisted.is_empty() {
+        let line = format!("not removed (not states listed by spam history): {}", states.unlisted.join(", "));
+        human.push_str(&format!("
+{}", crate::display::line(&line)));
+    }
+    output(o, value, &human)
 }
 /// `spam doctor [--fix [--yes]]` (D-136): print the report, then fail when
 /// problems remain (code `problems`) or when `--fix` lacks `--yes` (`confirm`,
@@ -1979,7 +2079,10 @@ fn execute(o: &Options, hook: Hook, runner: Runner) -> Result<()> {
     if matches!(o.command.as_str(), "repo" | "update" | "search") {
         return repositories(o, &target, hook);
     }
-    if matches!(o.command.as_str(), "history" | "transaction" | "rollback" | "clean") {
+    if o.command == "clean" {
+        return clean(o, &target, hook);
+    }
+    if matches!(o.command.as_str(), "history" | "transaction" | "rollback") {
         return history(o, &target, hook);
     }
     if o.command == "doctor" {
@@ -2337,7 +2440,7 @@ fn usage(json: bool, message: &str) -> i32 {
             )]))
         );
     } else {
-        let _ = errln!("spam: {}\n{}", crate::display::line(message), HELP);
+        let _ = errln!("spam: {}\nspam help lists all commands and options", crate::display::line(message));
     }
     2
 }

@@ -11,6 +11,7 @@
 //! runs, a write error on the output ends the sandbox at once (`Error::Output`).
 
 use crate::sandbox_child;
+use crate::scope::SYSTEM_STATE;
 pub use crate::sandbox_spec::{check, Bind, Limits, Spec};
 use alloc::{ffi::CString, string::String, vec::Vec};
 use sloplibc::ffi;
@@ -314,6 +315,31 @@ fn check_host_path(path: &str, uid: u32, build: bool) -> Result<(), Error> {
 /// Most entries the base system's /bin may have (the real image has 43).
 pub const MAX_BASE_BIN_ENTRIES: usize = 4096;
 
+/// A file's or directory's device and inode.
+type FileId = (u64, u64);
+
+/// Where a program of the base system's `/bin` is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Program {
+    /// The name of another entry of the same directory, to which this one is a link.
+    Link(String),
+    /// A file of the directory itself.
+    Here(FileId),
+    /// A file of an installed package, by its real path in the system's store (spam-006).
+    Package(String, FileId),
+}
+
+/// A base system's `/bin` that passed the rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseBin {
+    /// The directory itself.
+    pub directory: FileId,
+    /// Every entry, by name, when at least one is a program of a package; the sandbox
+    /// then puts its `/bin` together from them. Empty when the directory needs nothing
+    /// from elsewhere and is bound as it is.
+    pub programs: Vec<(String, Program)>,
+}
+
 /// The owner's rule for the base system's /bin (D-112): the build is refused unless
 /// the directory and every entry in it are owned by root and not writable by group or
 /// others. Run in the caller with its real IDs (inside the user namespace root's files
@@ -323,17 +349,18 @@ pub const MAX_BASE_BIN_ENTRIES: usize = 4096;
 ///   allowed; inside, every mount is `nosuid`); a hard link is judged by its inode,
 ///   so a link to a user's file fails as that file would;
 /// - a symbolic link: owned by root (its own mode bits mean nothing); its target must
-///   be the name of another entry of the same directory (no "/", no "." or ".."), so
-///   it never leads out of the checked directory; a dangling link is refused;
+///   be the name of another entry of the same directory (no "/", no "." or ".."), or a
+///   file of a package in the running system's default profile, as on an installed
+///   system (`packaged`); a dangling link is refused;
 /// - anything else (a subdirectory, device, FIFO or socket) is refused: the base /bin
 ///   is flat, and nothing is recursed into.
 ///
 /// At most `MAX_BASE_BIN_ENTRIES` entries; names are at most 255 bytes (the kernel's
-/// limit) and must be UTF-8. Returns the directory's device and inode: the sandbox
-/// binds only a directory with exactly these (checked again after it opens it, step
-/// `base-bin`). Because the directory is root's and not writable by others, only
-/// root can change its entries between this check and the bind.
-pub fn check_base_bin(path: &str) -> Result<(u64, u64), Error> {
+/// limit) and must be UTF-8. The sandbox uses only a directory and files with exactly
+/// the devices and inodes returned here (checked again after it opens them, step
+/// `base-bin`). Because all of them are root's and not writable by others, only
+/// root can change them between this check and the bind.
+pub fn check_base_bin(path: &str) -> Result<BaseBin, Error> {
     let refuse = |entry: &str, problem| Error::BaseBin { entry: String::from(entry), problem };
     let io = |e: crate::fs::Error| match e {
         crate::fs::Error::Io(errno) => Error::Setup { step: Step::OpenInput, errno },
@@ -342,14 +369,7 @@ pub fn check_base_bin(path: &str) -> Result<(u64, u64), Error> {
             problem: "cannot be listed (an entry name that is not UTF-8, or too many entries)",
         },
     };
-    let root = crate::fs::Fd(
-        // SAFETY: a fixed terminated path; read-only directory flags.
-        crate::fs::cvt(unsafe {
-            ffi::openat(ffi::AT_FDCWD, c"/".as_ptr(), ffi::O_DIRECTORY | ffi::O_CLOEXEC | ffi::O_NOFOLLOW)
-        })
-        .map_err(io)?,
-    );
-    let mut dir = root;
+    let mut dir = crate::fs::slash().map_err(io)?;
     for component in path.split('/').filter(|c| !c.is_empty()) {
         dir = dir.dir(component).map_err(io)?;
     }
@@ -376,32 +396,100 @@ pub fn check_base_bin(path: &str) -> Result<(u64, u64), Error> {
     if names.len() > MAX_BASE_BIN_ENTRIES {
         return Err(refuse(".", "more than 4,096 entries"));
     }
+    let mut programs = Vec::with_capacity(names.len());
     for name in &names {
         let e = crate::fs::lstat(&dir, name).map_err(io)?;
         if e.st_uid != 0 {
             return Err(refuse(name, "not owned by root"));
         }
-        match e.st_mode & ffi::S_IFMT {
+        let program = match e.st_mode & ffi::S_IFMT {
             ffi::S_IFREG => {
                 if e.st_mode & 0o022 != 0 {
                     return Err(refuse(name, "writable by group or others"));
                 }
+                Program::Here((e.st_dev, e.st_ino))
             }
             ffi::S_IFLNK => {
                 let target = dir.readlink(name).map_err(|_| refuse(name, "an unreadable symbolic link"))?;
-                let local = !target.is_empty() && !target.contains('/') && target != "." && target != "..";
-                if !local || names.binary_search(&target).is_err() {
-                    return Err(refuse(
-                        name,
-                        "a symbolic link whose target is not another entry of the same directory",
-                    ));
+                if target.starts_with('/') {
+                    packaged(&target).map_err(|problem| refuse(name, problem))?
+                } else if !target.contains('/') && names.binary_search(&target).is_ok() {
+                    Program::Link(target)
+                } else {
+                    return Err(refuse(name, LINK_RULE));
                 }
             }
             ffi::S_IFDIR => return Err(refuse(name, "a subdirectory")),
             _ => return Err(refuse(name, "not a regular file or a symbolic link")),
-        }
+        };
+        programs.push((name.clone(), program));
     }
-    Ok((st.st_dev, st.st_ino))
+    if !programs.iter().any(|(_, p)| matches!(p, Program::Package(..))) {
+        programs.clear();
+    }
+    Ok(BaseBin { directory: (st.st_dev, st.st_ino), programs })
+}
+
+const LINK_RULE: &str = "a symbolic link that leads neither to another entry of the same directory nor to a program of the system's packages";
+
+/// The program of an installed package to which a link of `/bin` leads (spam-006). Its
+/// text must be `/var/lib/spam/profiles/default/current/tree/PATH`, the active state's
+/// entry there a link to `/var/lib/spam/store/DIGEST/root/PATH`, as SPAM writes it, and
+/// that a regular file. Every directory on the way, both links and the file must be
+/// root's and not writable by others, and no other symbolic link is followed.
+fn packaged(target: &str) -> Result<Program, &'static str> {
+    const BROKEN: &str = "a link to a program of the system's packages that is missing or is not one file of a package";
+    const UNSAFE: &str = "a link to a program of the system's packages that others than root could change";
+    let profile = crate::scope::profile_path(SYSTEM_STATE, crate::scope::DEFAULT);
+    let path = target
+        .strip_prefix(&profile)
+        .and_then(|rest| rest.strip_prefix("/current/tree/"))
+        .filter(|path| crate::sandbox_spec::check_path(target).is_ok() && !path.is_empty())
+        .ok_or(LINK_RULE)?;
+    let link = |path: &str| -> Result<String, &'static str> {
+        let (directory, name) = path.rsplit_once('/').ok_or(BROKEN)?;
+        let directory = roots(directory)?;
+        let st = crate::fs::lstat(&directory, name).map_err(|_| BROKEN)?;
+        if st.st_uid != 0 {
+            return Err(UNSAFE);
+        }
+        directory.readlink(name).map_err(|_| BROKEN)
+    };
+    let current = link(&alloc::format!("{profile}/current"))?;
+    if !current.strip_prefix("generations/").is_some_and(crate::database::generation) {
+        return Err(BROKEN);
+    }
+    let real = link(&alloc::format!("{profile}/{current}/tree/{path}"))?;
+    let digest = real
+        .strip_prefix(SYSTEM_STATE)
+        .and_then(|rest| rest.strip_prefix("/store/"))
+        .and_then(|rest| rest.strip_suffix(path))
+        .and_then(|rest| rest.strip_suffix("/root/"));
+    if digest.is_none_or(|d| crate::database::unhex32(d).is_err()) {
+        return Err(BROKEN);
+    }
+    let (directory, name) = real.rsplit_once('/').ok_or(BROKEN)?;
+    let st = crate::fs::lstat(&roots(directory)?, name).map_err(|_| BROKEN)?;
+    if st.st_mode & ffi::S_IFMT != ffi::S_IFREG {
+        return Err(BROKEN);
+    }
+    if st.st_uid != 0 || st.st_mode & 0o022 != 0 {
+        return Err(UNSAFE);
+    }
+    return Ok(Program::Package(real, (st.st_dev, st.st_ino)));
+
+    /// Open a directory of which every component is root's alone to change.
+    fn roots(path: &str) -> Result<crate::fs::Fd, &'static str> {
+        let mut dir = crate::fs::slash().map_err(|_| BROKEN)?;
+        for component in path.split('/').filter(|c| !c.is_empty()) {
+            dir = dir.dir(component).map_err(|_| BROKEN)?;
+            let st = dir.stat().map_err(|_| BROKEN)?;
+            if st.st_uid != 0 || st.st_mode & 0o022 != 0 {
+                return Err(UNSAFE);
+            }
+        }
+        Ok(dir)
+    }
 }
 
 /// The calling process must not ignore SIGCHLD (nor ask for SA_NOCLDWAIT): its child,

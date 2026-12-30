@@ -209,7 +209,14 @@ impl Prepared {
             let o = store::open_scope(target, access)?;
             (o.store, o.root, o.lock)
         } else {
-            (Store::open(target, access)?, None, None)
+            let store = Store::open(target, access)?;
+            if store.is_none() {
+                // So a plan refuses what the commit would.
+                if let Some(root) = store::open_target(target, false)? {
+                    store::check_place(target, &root)?;
+                }
+            }
+            (store, None, None)
         };
         let mut installed = Vec::new();
         // The profile's lockfile (D-135) and --locked-from (spam-003): repository
@@ -317,6 +324,15 @@ impl Prepared {
         let mut root = match (file, chosen, request) {
             (Some(c), _, _) => c,
             (None, Some(c), _) => c,
+            (None, None, Request::Package(spec) | Request::Binary(spec))
+                if repositories.as_ref().is_none_or(|(_, loaded, _)| loaded.entries.is_empty())
+                    && !installed.iter().chain(&supplied).any(|c| c.record.name == spec.name) =>
+            {
+                return Err(repos::error(
+                    "not-found",
+                    format!("{} is not installed, and this scope has no repository to install it from; add one with spam repo add", spec.name),
+                ))
+            }
             (None, None, Request::Package(spec)) => choose(spec, &installed, &mut supplied)?,
             (None, None, Request::Binary(spec)) => return Err(Error::Missing(spec.text())),
             (None, None, Request::File(_) | Request::Built(..)) => return Err(Error::Invalid("missing archive")),

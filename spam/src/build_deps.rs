@@ -31,6 +31,7 @@ use crate::repos::{self, Loaded, Repos};
 use crate::resolver::{self, Package, Requirement};
 use crate::sandbox_spec::MAX_INPUTS;
 use crate::store::{self, Hook};
+use crate::store_clean;
 use crate::version::Version;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -67,6 +68,8 @@ pub struct Chosen {
 pub struct Shown {
     pub name: String,
     pub host: String,
+    /// Keeps `spam clean` from removing the object while the build runs.
+    _held: alloc::rc::Rc<Fd>,
 }
 
 /// The resolved dependencies of one build, with the scope lock held.
@@ -246,7 +249,8 @@ impl Plan {
                 Error::Store(message) => fail(message),
                 e => e,
             })?;
-            shown.push(Shown { name: record.name.clone(), host: format!("{}/store/{}/root", state, record.archive) });
+            let held = store_clean::hold(objects.managed_dir(&record.archive, false, POLICY)?)?;
+            shown.push(Shown { _held: held.into(), name: record.name.clone(), host: format!("{}/store/{}/root", state, record.archive) });
         }
         Ok(shown)
     }

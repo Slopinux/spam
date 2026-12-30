@@ -17,7 +17,7 @@ Only verified facts, current state only: replace outdated text, do not add a log
   `--allow-remove-system` (spam-005). Tested in KVM with the system scope,
   dependency marks, isolated links to `libexec/passwd` from `/bin` and
   `/libexec`, and non-UTF-8 aliases and targets (`run-test-spam-core`,
-  255 checks, 2026-12-30). `autoremove` also removed a dependency after
+  304 checks, 2026-12-30). `autoremove` also removed a dependency after
   its last system consumer was removed. The byte fixtures pass `clippy-spam-core-selftest`.
 
 - **State:** SYSTEM-TESTED (local subset; #7 and #8 by targeted local suites, full CI pending)
@@ -133,8 +133,8 @@ Only verified facts, current state only: replace outdated text, do not add a log
   Generic (non-SemVer) versions have only exact aliases. Database formats 1/2
   from development builds are refused, not converted (D-090). The owner accepted initially refusing owner-unreadable files
   and owner-unreadable/unsearchable directories. State/database are bounded and
-  inactive data is retained, except old generations, which `spam clean` removes
-  (D-131); no command removes store objects. Mutations refuse dirty or
+  inactive data is retained until `spam clean` removes old generations (D-131) and
+  the packages that nothing needs any more (spam-008). Mutations refuse dirty or
   unmanaged data rather than merging it. UTF-8 paths, safe ownership/modes and
   no-follow directory walks are required for state and trusted key paths.
   A failure after the pointer rename reports commit uncertainty; reopen/check the
@@ -143,8 +143,8 @@ Only verified facts, current state only: replace outdated text, do not add a log
   256 MiB unpacked, 1 MiB index and 4,096 entries. Low-level extraction is
   into a fresh private staging directory only. A disk/permission error can leave
   that unpublished directory. #5 now provides atomic activation and retry recovery;
-  inactive store objects are retained (no command removes them; the store cleanup
-  of D-139 C5 is not built), and old generations until `spam clean` (D-131).
+  that directory, inactive store objects and old generations stay until `spam clean`
+  (D-131, spam-008).
 
 ## Next tasks
 

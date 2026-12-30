@@ -126,11 +126,12 @@ def test(s, standard, add):
     assert s.value(state, "check")["ok"]
     # Human output: the plan, then one summary line.
     human = c["invoke"](["cache", "clean", "--yes", "--root", state], add_root=False).stdout.decode()
-    first, second = human.splitlines()
-    assert first.startswith("plan: [") and "remove-cached-archive" in first, human
+    *first, second = human.splitlines()
+    first = "\n".join(first)
+    assert first.startswith("plan:\n  remove cached archive cache/") and "{" not in first, human
     assert second.startswith("cache clean complete: removed 2 file(s) (") and f"from {state}/cache" in second, human
     human = c["invoke"](["cache", "clean", "--dry-run", "--yes", "--root", state], add_root=False).stdout.decode()
-    assert human.splitlines() == ["plan: []", f"no change: {state}/cache holds nothing to remove"], human
+    assert human.splitlines() == ["plan: nothing to change", f"no change: {state}/cache holds nothing to remove"], human
     lines.append("cache clean: confirmation, dry run, removal of archives and interrupted writes only, refill")
 
     # ------------------------------------------------ user scope and profiles

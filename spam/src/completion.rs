@@ -81,6 +81,7 @@ use Names::{Installed, Nothing, Profiles, Repositories};
 
 /// Every command of `spam`, in the order `spam completion` offers them.
 pub const COMMANDS: &[Command] = &[
+    command("help", &["--json"], &[], Nothing),
     command("install", TARGET, &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from"], Nothing),
     // `--sysroot DIR install REQUEST` (spam-002): DIR is a directory.
     command("bootstrap", &["--system", "--json", "--verbose"], &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from"], Nothing),
@@ -117,9 +118,9 @@ pub const COMMANDS: &[Command] = &[
     command("update", TARGET, &[], Repositories),
     command("search", STATE, &[], Nothing),
     // Stage 8 #12 parts 1–5 and 7 (D-131, D-134, D-135, D-132, D-136, D-138).
-    command("history", STATE, P, Nothing),
-    command("transaction list", STATE, P, Nothing),
-    command("rollback", STATE, PD, Nothing),
+    command("history", TARGET, P, Nothing),
+    command("transaction list", TARGET, P, Nothing),
+    command("rollback", TARGET, PD, Nothing),
     command("clean", STATE, &["--profile", "--dry-run", "--yes"], Nothing),
     command("outdated", STATE, P, Nothing),
     command("upgrade", STATE, PD, Installed),

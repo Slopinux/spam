@@ -6691,3 +6691,50 @@ raised, its exit status and its class are unchanged. Host case
   can still depend on the linked files after intentional removal of the metapackage.
   `--allow-remove-system` applies to one explicit removal only. Neither `--yes`
   nor `unprotect` authorizes it.
+
+## spam-006 — A build sees the programs of an installed system
+
+- **Date:** 2026-12-30 · **Status:** implemented (#12).
+- **Problem:** D-112 refuses a `/bin` with links that lead out of it. On an installed system (D-284)
+  all programs of `/bin` are such links, into SPAM's own store. So no package could be built there.
+- **What D-112 protects:** only root decides which programs a build runs. That stays the rule. The
+  store is root's too, so a link that ends there keeps it, if nobody else can change anything on the way.
+- **Decision:** accept a link of exactly the form that an installed system has, into the default
+  profile of `/var/lib/spam`, and check the whole way. Every other link is refused as before. The
+  exact rule is in README.md.
+- **What the script sees:** the files of `/bin` under their names, each mounted alone. Mounting the
+  store would be simpler, but then a build could use a package that its recipe does not declare.
+- **Not accepted:** another profile, a link straight into the store, and a program that is itself a
+  link in its package. An installed system has none of these.
+
+## spam-007 — A broken system is repaired with `--sysroot`, and `--root` refuses it
+
+- **Date:** 2026-12-30 · **Status:** implemented (#14).
+- **Problem:** `rollback` refused `--sysroot`. `--root /mnt/var/lib/spam rollback` said `complete`, but its new
+  links named `/mnt/var/lib/spam/store/…`, so the system on that disk still did not start.
+- **Decision:** `history`, `transaction list` and `rollback` accept `--sysroot`; `check` did already. Before
+  every change and in `check`, SPAM looks at the first link into the store that a state directory has. If
+  it leads to another state directory, the command is refused with the way that works. It looks right
+  after taking the scope lock, before it recovers anything, and for every profile.
+- **Why not repair the links instead:** `--root` cannot know where a directory will be later. Its meaning,
+  an independent state directory at this place, stays.
+- **No new file or field.** The links themselves say where they work, also in states that an older SPAM
+  made. An empty state has none, so the other generations and profiles are looked at too.
+- **A moved state directory** was already refused by the audit, but with a text about modified files.
+
+## spam-008 — `spam clean` frees the packages that nothing needs
+
+- **Date:** 2026-12-30 · **Status:** implemented (#16).
+- **Problem:** a removed or replaced package stayed in the store for ever. No command freed the space.
+- **Decision:** `clean` also removes store objects that no remaining generation of any profile, no
+  lockfile and no running build needs. README.md has the rules. No new command, and `--yes` as before.
+- **Generations that the history does not list count too.** SPAM keeps them, so they must stay complete.
+- **A removed profile does not count.** No command can bring it back; its directory
+  `.removed-NAME-HEX` stays, but its links may lead nowhere. The owners may want this otherwise.
+- **Power cut:** the old generations are gone from the disk first. Then an object is renamed to a staging
+  name, that is synced, and only then its files are removed. Under its digest an object is
+  always complete.
+- **Second `spam`:** `clean` holds the scope lock from the plan to the end. A build gives that lock back
+  before its script runs, so it holds a shared `flock` on each build dependency.
+- **Not covered:** a build of SPAM 0.2.1 or older that runs during `clean` has no such lock and can
+  lose its build dependency. The build then fails; nothing is damaged.

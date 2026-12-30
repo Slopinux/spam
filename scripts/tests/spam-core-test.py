@@ -50,7 +50,7 @@ def invoke(args, *, executable=cli, status=0, environment=env, add_root=True, se
     command = [str(executable), *map(str, args)]
     if add_root:
         command += ["--root", str(state)]
-    if ROOT and not {"--root", "--user", "--help", "--version"} & set(command[1:]):
+    if ROOT and not {"--root", "--user", "--help", "help", "--version"} & set(command[1:]):
         raise AssertionError(f"as uid 0 a host test must pass --root or --user (would use /var/lib/spam): {command}")
     result = subprocess.run(command, cwd=scratch, env=environment,
                             capture_output=True, timeout=30, preexec_fn=setup)
@@ -166,6 +166,10 @@ try:
     alpha = package("alpha")
     beta = package("beta")
     collision = package("other", path="bin/alpha")
+    # `spam help` gives the text of --help; a mistake gives its message and names spam help (#17).
+    assert invoke(["help"], add_root=False).stdout == invoke(["--help"], add_root=False).stdout != b""
+    mistake = invoke(["instal", "alpha"], status=2).stderr.decode().splitlines()
+    assert mistake == ["spam: missing or unknown command", "spam help lists all commands and options"], mistake
     upgrade = package("alpha", "2.0.0")
     dependency = package("needs", dependency="missing")
     wrongarch = package("wrongarch", architecture="aarch64")

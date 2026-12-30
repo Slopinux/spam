@@ -224,7 +224,7 @@ read a complete old or new database/tree; writers do not edit the active generat
 A failure after the rename has an explicit `commit-uncertain` result: inspect
 `spam check` before retrying. Retry validates the actual pointer, removes a checked
 stale pending pointer under the lock and can adopt a fully prepared store object.
-Incomplete staging directories and historical data are retained and never activated.
+Incomplete staging directories and historical data are retained until `spam clean` and never activated.
 History, rollback and the removal of old generations are #12 part 1 (D-131, "History,
 rollback and clean" below).
 
@@ -345,14 +345,17 @@ remove unrelated packages. `autoremove` computes reachability from every explici
 or protected package in the selected profile, retaining their full dependency
 closures and removing only unreachable dependency records together. It deactivates
 files without deleting retained store objects or old generations; `spam clean`
-(#12 part 1, D-131) removes old generations, never store objects.
+(D-131, spam-008) removes old generations and frees the packages that nothing needs then.
 
 In the running system's default profile, `autoremove` also keeps the active
 `slopbase` and packages supplying `/init` or the image's links in `/bin` and `/libexec`,
 including their dependencies. Changing the install reason does not disable this.
-`remove` refuses those active packages even with `--yes`. Only an explicit
-`remove NAME --allow-remove-system` overrides this check. It can leave the
-machine unable to boot. Dependency and pin checks still apply.
+`remove` refuses those active packages even with `--yes`. If another installed version of
+the package can take its place, the refusal names it: switch to it with `spam use
+NAME@VERSION`; then the old one can be removed. SPAM names only a version that `use` accepts
+and with which every link of the running system still leads to a regular file with at least
+the same permissions, within the 40 links that Linux follows. It does not run the programs. Otherwise only an explicit `remove NAME --allow-remove-system` overrides
+this check. It can leave the machine unable to boot. Dependency and pin checks still apply.
 
 ### Versions and aliases (Stage 8 #7, D-090)
 
@@ -721,6 +724,21 @@ looks at the profile and decides everything under it (exists, database, audit,
 package count, `--yes`), so a concurrent install into a profile that looked empty
 either gets `busy` or makes the removal need `--yes` (PR #110 review).
 
+### The plan and the messages (#17)
+
+Before a change SPAM prints what it will do, one short line for each step:
+
+```text
+plan:
+  update hello 1.0.0 -> 1.1.0
+  install libgreet@1.0.0
+  remove old@2.0.0
+```
+
+`plan: nothing to change` means that everything is as wanted already. With `--json` the plan is in the
+field `plan`, as before; scripts should read that. `spam help` lists all commands. After a mistake in
+the command line SPAM prints only what is wrong and names `spam help` (exit 2).
+
 ### Another system's root: `--sysroot DIR` (spam-001) and `spam bootstrap` (spam-002)
 
 Root can manage the system scope of a system that is not running, for example of a new disk
@@ -759,8 +777,8 @@ statuses. Two things differ:
   line (an archive, `--key`, `--ca`, the list for `import`) and a repository in a local directory
   are read from the running system.
 
-**Commands:** `install`, `import`, `list`, `verify`, `check`, `lock --dry-run`, `update`, and `repo
-add`, `remove`, `list` and `update`. Every other command refuses the option (exit 2). `--system` is
+**Commands:** `install`, `import`, `list`, `verify`, `check`, `history`, `rollback`, `lock --dry-run`,
+`update`, and `repo add`, `remove`, `list` and `update`. Every other command refuses the option (exit 2). `--system` is
 implied and may be given; `--profile NAME` works as usual; `--user`, `--root` and `install --build`
 are refused. JSON objects have the field `sysroot`, and the last line of an install names the root.
 
@@ -779,6 +797,32 @@ written:
   under another name (a bind mount);
 - a DIR whose `var`, `var/lib`, `var/lib/spam`, or `store`, `profiles`, `repositories` or `cache`
   in it, is the running system's own.
+
+#### Repair a system that does not start (spam-007)
+
+If a change of its packages is the reason, start another Slopinux on that computer, for example the
+Live ISO, and go back to the state before that change. `history` shows which one that is. Here
+`/dev/vda2` is the root filesystem and `g-…` stands for the ID of that state:
+
+```sh
+mkdir /mnt
+mount -t ext4 /dev/vda2 /mnt
+spam --sysroot /mnt history                    # the states, newest first
+spam --sysroot /mnt rollback g-… --dry-run     # shows what would change
+spam --sysroot /mnt rollback g-…
+spam --sysroot /mnt check
+umount /mnt
+```
+
+Without an ID, `rollback` goes back one change only, and a second `rollback` undoes the first.
+`check` compares the installed packages with their files. It cannot tell that a program is
+missing because no installed package has it.
+
+Do not use `--root /mnt/var/lib/spam` for this. With `--root`, SPAM writes links to the place where
+the directory is now, and in the system on that disk they would lead nowhere. SPAM compares this
+with the links that are there: every change and `check` are refused with the code `other-place` if
+they lead to another state directory. That holds for every profile, also one without packages, and
+nothing is changed or repaired before. `list` and other queries still work.
 
 ### Build sandbox (Stage 8 #11 part 1, D-112)
 
@@ -862,19 +906,28 @@ nothing.
 
 **The base system's `/bin` (`Spec::base_bin`, error `BaseBin { entry, problem }`).**
 The caller names which input is the base system's `/bin`. It is bound read-only as it
-is, but the run is refused unless the directory and every entry in it are owned by
+is, or put together from packages (below), but the run is refused unless the directory and every entry in it are owned by
 root and not writable by group or others (owner's answer, D-112). Checked by `run`
 before anything is created, with the caller's real IDs, through the opened directory,
 without following symbolic links: a regular file must be root's without group/other
 write (set-ID bits are allowed; a hard link counts as its inode); a symbolic link must
 be root's and point to the bare name of another entry of the same directory (no "/",
-".", ".."; dangling and absolute links are refused); a subdirectory, device, FIFO or
-socket is refused. At most 4,096 entries, UTF-8 names. The error names the first
+".", "..") or to a program of the system's packages; dangling and other links are
+refused; a subdirectory, device, FIFO or socket is refused. At most 4,096 entries, UTF-8 names. The error names the first
 offending entry in byte order ("." for the directory itself). The sandbox then binds
 only the directory with the checked device and inode (step `base-bin`, ESTALE
 otherwise). Cost: about 0.5 ms per run for a `/bin` like the real image's (43
 entries) under TCG emulation. `sandbox::check_base_bin(path)` runs the same rule on its
 own.
+
+On an installed system (spam-006) `/bin/NAME` is a link to
+`/var/lib/spam/profiles/default/current/tree/PATH`. Such a link is accepted when the entry
+there is SPAM's link to `/var/lib/spam/store/DIGEST/root/PATH` and that is a regular file. The
+file, both links and every directory on the way must be root's and not writable by group or
+others, and no other link is followed. The sandbox then makes its own `/bin` with the same
+names: each file is mounted alone and read-only, links between entries stay links, and
+nothing else of the store is there. Every file must still have the checked device and inode
+(step `base-bin`).
 
 **Setup order** (`sandbox.rs` parent side, `sandbox_child.rs` child side; each step has
 the stable name shown, used in `Error::Setup { step, errno }`):
@@ -1283,15 +1336,14 @@ choice awaiting the owners (D-139 lists the alternatives).
   the field D-133 reserved; a recipe without dependencies keeps its D-133 key.
   Computed from the signed metadata, so a cache hit fetches nothing.
 - **What is left behind.** Store objects and cached archives of build dependencies are
-  in no profile and are kept, like the objects `remove` leaves. `spam clean` (D-131)
-  removes no store object, so a running build's objects stay; `spam cache clean`
+  in no profile and are kept, like the objects `remove` leaves, until `spam clean`
+  (spam-008). It leaves the objects that a running build uses; `spam cache clean`
   (D-138) removes cached archives and builds. `spam check` audits every store object under `STATE/store/`, including
   those no profile uses, and reports damage with its digest and path (D-192);
   `spam doctor` reports damaged objects no active profile covers once. An install or build
   that reuses a damaged object names its digest, package name/version and recovery:
   remove that `STATE/store/<sha>/` directory and the next install or build unpacks
-  the archive again. Removing store objects no generation uses is still #12 cleanup
-  work (D-139 C5, answered in D-192 for audit and reporting).
+  the archive again (D-192).
 - **Scope.** The scope the build runs in, which is always the user's (or `--root`'s):
   `spam build` refuses root and `--system` needs root. A user's build never uses the
   system scope's repositories.
@@ -1680,7 +1732,8 @@ STATE/
 │   ├── s-<32 hex>.json    a trusted metadata state (TrustedState, D-091), written once
 │   │                      (single-link regular file, the scope's owner and mode);
 │   │                      deleted after a successful update once no list names it
-│   └── .tmp-<32 hex>      an interrupted write (spam check removes it)
+│   └── .tmp-<32 hex>      an interrupted write (spam check removes it); every file is
+│                          written under such a name first
 └── cache/
     └── <SHA-256>.slpkg    a verified archive, kept until spam cache clean (D-138)
 ```
@@ -1876,7 +1929,9 @@ state and cached file, and every cached archive against the SHA-256 in its name
 (`modified` on a mismatch: such a file is never installed; the next install that
 needs it deletes it and fetches it again, `check` itself deletes nothing). It removes `.tmp-` files
 of interrupted writes in `repositories/` and `cache/` (JSON `removed`, human line
-"removed interrupted writes"); a `.tmp-` entry that is not a plain file of the
+"removed interrupted writes"), and in `repositories/` a state file that spam 0.2.1 or older
+left empty or incomplete when the disk was full (`s-<32 hex>.json` with mode 0600 in the
+system scope, which the list does not name); a `.tmp-` entry that is not a plain file of the
 scope's owner is reported (`modified`) and left alone. After an error
 or a kill at any checkpoint the list and the cache are consistent and `check`
 passes (tested at every checkpoint).
@@ -1924,7 +1979,9 @@ can populate it again after cleanup. The work area `STATE/build/` stays intact.
 $ spam cache clean --root STATE
 spam: spam cache clean would remove 2 file(s) (7551 bytes) from STATE/cache; cached builds must be rebuilt; an install fetches a removed archive again from its repository, which may no longer serve it; pass --yes to remove them (spam cache clean --dry-run --yes lists them)
 $ spam cache clean --yes --root STATE
-plan: [{"action":"remove-cached-archive","path":"cache/3a6648e0….slpkg","size":3770},{"action":"remove-cached-archive","path":"cache/f13fd1f8….slpkg","size":3781}]
+plan:
+  remove cached archive cache/3a6648e0….slpkg (3.6 KiB)
+  remove cached archive cache/f13fd1f8….slpkg (3.6 KiB)
 cache clean complete: removed 2 file(s) (7551 bytes) from STATE/cache
 ```
 
@@ -2337,8 +2394,8 @@ previous state. A malformed ID is a usage error. Rolling back to the current
 state changes nothing. JSON adds `"restored": ID`.
 
 **`clean [--yes]`** (per profile) keeps the current state and the 3 listed states
-before it and removes the older listed states. It never removes store objects,
-generations the history does not list (reported as `unlisted`), or retired and
+before it and removes the older listed states. Then it frees the store, see below. It never
+removes generations the history does not list (reported as `unlisted`), or retired and
 staged profiles. It needs `--yes` whenever it would remove something, also with
 `--dry-run` (error `confirm`). JSON adds `kept` and `unlisted`; plan entries
 `remove-state` (oldest first) and `finish-removal`. Before anything is removed,
@@ -2356,6 +2413,30 @@ removed) and `generation-removed` per state; a rollback has the
 publish checkpoints of every other generation switch (12 for a profile with two
 exact aliases, more with `~/.local/bin`).
 
+**What `clean` frees** (spam-008). `remove` and `upgrade` leave the old packages in the store, so that
+`rollback` works without a download. `clean` removes a package from the store when none of these
+needs it any more:
+
+- a state of any profile that is still there after this clean, listed or not;
+- the lockfile of any profile;
+- a `spam build` that is running and uses it as a build dependency.
+
+A removed profile needs nothing. `clean` also removes what an interrupted install left in the store. It
+says how much space it freed, and how much is kept only for `rollback` or a lock:
+
+```text
+clean complete: removed 1 earlier state(s) of profile default, 3 package(s) that nothing needs: 72.4 MiB freed; kept 4 state(s)
+2 package(s) that are not installed any more stay for spam rollback or a lock: 1.2 MiB
+```
+
+So a package that was removed a moment ago stays until three more changes were made. The store
+belongs to all profiles, but `clean` removes the states of one profile only: use `--profile NAME` for
+the others. A damaged state of any profile, an unknown entry in the store or a modified unused package
+refuses the whole clean. A program that still runs from a removed package goes on. After a power cut
+the next `clean` finishes. JSON adds `bytes`, `waiting_packages`, `waiting_bytes` and the plan entries
+`remove-package` (`name`, `version`, `archive`, `bytes`) and `remove-interrupted-package` (`bytes`).
+Checkpoints per package: `object-retired`, `object-emptying`, `object-removed`.
+
 **Limits:** `clean` reads at most 32,768 entries of `generations/`; above that it
 refuses (`invalid`, nothing removed) and says so, while `history` and `check`
 still work. Measured before D-121, `history` and `clean` took time that grew with
@@ -2363,8 +2444,7 @@ the square of the number of states, from sloplibc's old first-fit allocator
 (measurements in D-131); D-121 bounds every allocator call, and they have not been
 re-measured since.
 
-**Unfinished:** Removing store objects no generation
-uses, abandoned generations and retired profiles is left to the owners' answers on
+**Unfinished:** Removing abandoned generations and retired profiles is left to the owners' answers on
 D-131's questions.
 
 ### Development workflow

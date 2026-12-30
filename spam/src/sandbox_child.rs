@@ -10,7 +10,7 @@
 //! the script runs.
 
 use crate::sandbox::{
-    Error, Identity, Spec, Step, BUILD_GID, BUILD_UID, MESSAGE, REPORT_LOST, REPORT_OUTPUT, REPORT_SETUP, REPORT_STATUS,
+    BaseBin, Error, Identity, Program, Spec, Step, BUILD_GID, BUILD_UID, MESSAGE, REPORT_LOST, REPORT_OUTPUT, REPORT_SETUP, REPORT_STATUS,
     TMPFS_MAGIC,
 };
 use alloc::{ffi::CString, string::String, vec::Vec};
@@ -60,6 +60,22 @@ pub(crate) struct PreparedBind {
     writable: bool,
 }
 
+/// An entry of a base `/bin` that is put together from programs of packages (spam-006).
+struct PreparedProgram {
+    /// Its name in the host's `/bin`, and its place under STAGE.
+    name: CString,
+    stage: CString,
+    source: ProgramSource,
+}
+
+enum ProgramSource {
+    /// A link with this text.
+    Link(CString),
+    /// The file of that name in the host's `/bin`, or (host path components) a file
+    /// of a package, and its device and inode.
+    File(Option<Vec<CString>>, (u64, u64)),
+}
+
 /// Everything the child needs, prepared before the clone.
 pub(crate) struct Prepared {
     uid_map: CString,
@@ -78,23 +94,24 @@ pub(crate) struct Prepared {
     /// The input that is the base system's /bin and the device and inode
     /// `sandbox::check_base_bin` checked.
     base_bin: Option<(usize, (u64, u64))>,
+    /// The entries of the sandbox's `/bin` when it is not that directory itself.
+    programs: Vec<PreparedProgram>,
 }
 
 fn c(s: &str) -> Result<CString, Error> {
     CString::new(s).map_err(|_| Error::Invalid("NUL in a string"))
 }
 
+fn components(path: &str) -> Result<Vec<CString>, Error> {
+    path.split('/').filter(|s| !s.is_empty()).map(c).collect()
+}
+
 impl Prepared {
-    pub(crate) fn new(spec: &Spec, id: Identity, base_bin: Option<(usize, (u64, u64))>) -> Result<Self, Error> {
+    pub(crate) fn new(spec: &Spec, id: Identity, base_bin: Option<(usize, BaseBin)>) -> Result<Self, Error> {
         let mut binds = Vec::new();
         let all = spec.inputs.iter().map(|b| (b, false)).chain([(&spec.build, true)]);
         for (bind, writable) in all {
-            let host = bind
-                .host
-                .split('/')
-                .filter(|s| !s.is_empty())
-                .map(c)
-                .collect::<Result<Vec<_>, _>>()?;
+            let host = components(bind.host)?;
             let mut stage_dirs = Vec::new();
             let mut path = String::from(STAGE);
             for component in bind.inside.split('/').filter(|s| !s.is_empty()) {
@@ -103,6 +120,20 @@ impl Prepared {
                 stage_dirs.push(c(&path)?);
             }
             binds.push(PreparedBind { host, stage_dirs, writable });
+        }
+        let mut programs = Vec::new();
+        if let Some((i, base)) = &base_bin {
+            for (name, program) in &base.programs {
+                programs.push(PreparedProgram {
+                    name: c(name)?,
+                    stage: c(&alloc::format!("{}{}/{}", STAGE, spec.inputs[*i].inside, name))?,
+                    source: match program {
+                        Program::Link(target) => ProgramSource::Link(c(target)?),
+                        Program::Here(id) => ProgramSource::File(None, *id),
+                        Program::Package(path, id) => ProgramSource::File(Some(components(path)?), *id),
+                    },
+                });
+            }
         }
         let mut devices = Vec::new();
         for name in DEVICES {
@@ -137,7 +168,8 @@ impl Prepared {
             _env: env_strings,
             env,
             output: spec.output,
-            base_bin,
+            base_bin: base_bin.map(|(i, base)| (i, base.directory)),
+            programs,
             limits: [
                 (ffi::RLIMIT_CPU, l.cpu_seconds),
                 (ffi::RLIMIT_FSIZE, l.file_size),
@@ -195,8 +227,8 @@ fn write_proc(fd: i32, step: Step, path: &CStr, text: &[u8]) {
 }
 
 /// Opens a host path without following any symbolic link, as an O_PATH descriptor of
-/// a directory, or (`device`) of a character device.
-fn open_host(fd: i32, step: Step, components: &[CString], device: bool) -> i32 {
+/// a file of this `kind` (S_IFDIR, S_IFCHR or S_IFREG).
+fn open_host(fd: i32, step: Step, components: &[CString], kind: u32) -> i32 {
     // SAFETY: fixed root path.
     let mut dir = unsafe {
         ffi::openat(AT_FDCWD, c"/".as_ptr(), ffi::O_PATH | ffi::O_DIRECTORY | ffi::O_CLOEXEC)
@@ -205,7 +237,7 @@ fn open_host(fd: i32, step: Step, components: &[CString], device: bool) -> i32 {
     for (i, component) in components.iter().enumerate() {
         let last = i + 1 == components.len();
         let mut flags = ffi::O_PATH | ffi::O_NOFOLLOW | ffi::O_CLOEXEC;
-        if !(last && device) {
+        if !last || kind == ffi::S_IFDIR {
             flags |= ffi::O_DIRECTORY;
         }
         // SAFETY: dir is open, component terminated, no file is created.
@@ -215,9 +247,7 @@ fn open_host(fd: i32, step: Step, components: &[CString], device: bool) -> i32 {
         ok(fd, step, next);
         dir = next;
     }
-    let st = fstat(fd, step, dir);
-    let kind = st.st_mode & ffi::S_IFMT;
-    if device && kind != S_IFCHR || !device && kind != ffi::S_IFDIR {
+    if fstat(fd, step, dir).st_mode & ffi::S_IFMT != kind {
         fail_with(fd, step, ffi::ENOTDIR);
     }
     dir
@@ -292,6 +322,48 @@ fn mkdir(fd: i32, step: Step, path: &CStr, existing_ok: bool) {
         && !(existing_ok && ffi::errno() == ffi::EEXIST)
     {
         fail(fd, step);
+    }
+}
+
+/// Creates an empty file to mount another one on.
+fn mount_point(fd: i32, step: Step, path: &CStr) {
+    // SAFETY: path is terminated; a mode is supplied for O_CREAT.
+    let f = unsafe {
+        ffi::openat(AT_FDCWD, path.as_ptr(), ffi::O_WRONLY | ffi::O_CREAT | ffi::O_EXCL | ffi::O_CLOEXEC, 0o444)
+    };
+    ok(fd, step, f);
+    // SAFETY: f was just opened.
+    unsafe { ffi::close(f) };
+}
+
+/// Fills the sandbox's `/bin` with the checked programs (spam-006): each file is bound
+/// alone and read-only, so nothing else of the store is there. `bin` is the host's `/bin`.
+/// Every file must be the one the caller checked. None can overlap the build area, since
+/// all of them are root's and that is the caller's.
+fn place_programs(fd: i32, programs: &[PreparedProgram], bin: i32) {
+    for p in programs {
+        let (host, id) = match &p.source {
+            ProgramSource::Link(target) => {
+                // SAFETY: both strings are terminated.
+                ok(fd, Step::MountPoint, unsafe { ffi::symlinkat(target.as_ptr(), AT_FDCWD, p.stage.as_ptr()) });
+                continue;
+            }
+            ProgramSource::File(host, id) => (host, id),
+        };
+        let file = match host {
+            Some(components) => open_host(fd, Step::BaseBin, components, ffi::S_IFREG),
+            // SAFETY: bin is open, the name terminated, no file is created.
+            None => unsafe { ffi::openat(bin, p.name.as_ptr(), ffi::O_PATH | ffi::O_NOFOLLOW | ffi::O_CLOEXEC) },
+        };
+        ok(fd, Step::BaseBin, file);
+        let st = fstat(fd, Step::BaseBin, file);
+        if (st.st_dev, st.st_ino) != *id {
+            fail_with(fd, Step::BaseBin, ESTALE);
+        }
+        mount_point(fd, Step::MountPoint, &p.stage);
+        bind(fd, file, &p.stage, ffi::MS_RDONLY | ffi::MS_NOSUID | ffi::MS_NODEV | locked(fd, Step::Remount, file));
+        // SAFETY: opened above; its mount is bound now.
+        unsafe { ffi::close(file) };
     }
 }
 
@@ -477,7 +549,7 @@ pub(crate) fn main(p: &Prepared, report_fd: i32, life: i32) -> ! {
     let mut sources: [i32; crate::sandbox_spec::MAX_INPUTS + 1] = [-1; crate::sandbox_spec::MAX_INPUTS + 1];
     for (i, b) in p.binds.iter().enumerate() {
         let step = if b.writable { Step::OpenBuild } else { Step::OpenInput };
-        sources[i] = open_host(fd, step, &b.host, false);
+        sources[i] = open_host(fd, step, &b.host, ffi::S_IFDIR);
         if b.writable {
             let st = fstat(fd, step, sources[i]);
             // SAFETY: getuid has no arguments.
@@ -519,7 +591,7 @@ pub(crate) fn main(p: &Prepared, report_fd: i32, life: i32) -> ! {
     }
     let mut devices = [-1i32; DEVICES.len()];
     for (i, (path, _)) in p.devices.iter().enumerate() {
-        devices[i] = open_host(fd, Step::OpenDevice, path, true);
+        devices[i] = open_host(fd, Step::OpenDevice, path, S_IFCHR);
     }
 
     // A fresh tmpfs over STAGE becomes the root.
@@ -532,7 +604,7 @@ pub(crate) fn main(p: &Prepared, report_fd: i32, life: i32) -> ! {
         fail_with(fd, Step::StageRoot, ffi::ENOTDIR);
     }
     let r = mount(c"tmpfs".as_ptr(), stage, c"tmpfs".as_ptr(), ffi::MS_NOSUID | ffi::MS_NODEV | ffi::MS_NOEXEC,
-        c"mode=0755,size=256k,nr_inodes=4096".as_ptr());
+        c"mode=0755,size=1m,nr_inodes=8192".as_ptr());
     ok(fd, Step::StageRoot, r);
     // SAFETY: path terminated.
     ok(fd, Step::StageRoot, unsafe { ffi::chdir(stage.as_ptr()) });
@@ -551,6 +623,10 @@ pub(crate) fn main(p: &Prepared, report_fd: i32, life: i32) -> ! {
         for (j, dir) in b.stage_dirs.iter().enumerate() {
             mkdir(fd, Step::MountPoint, dir, j != last);
         }
+        if !p.programs.is_empty() && p.base_bin.is_some_and(|(base, _)| base == i) {
+            place_programs(fd, &p.programs, sources[i]);
+            continue;
+        }
         let mut flags = ffi::MS_NOSUID | ffi::MS_NODEV | locked(fd, Step::Remount, sources[i]);
         if !b.writable {
             flags |= ffi::MS_RDONLY;
@@ -565,13 +641,7 @@ pub(crate) fn main(p: &Prepared, report_fd: i32, life: i32) -> ! {
         c"mode=0755,size=16k,nr_inodes=64".as_ptr());
     ok(fd, Step::Dev, r);
     for (i, (_, target)) in p.devices.iter().enumerate() {
-        // SAFETY: path terminated; creates an empty mount point file.
-        let f = unsafe {
-            ffi::openat(AT_FDCWD, target.as_ptr(), ffi::O_WRONLY | ffi::O_CREAT | ffi::O_EXCL | ffi::O_CLOEXEC, 0o444)
-        };
-        ok(fd, Step::Dev, f);
-        // SAFETY: f was just opened.
-        unsafe { ffi::close(f) };
+        mount_point(fd, Step::Dev, target);
         let flags = ffi::MS_RDONLY | ffi::MS_NOSUID | ffi::MS_NOEXEC | (locked(fd, Step::Dev, devices[i]) & ffi::MS_NODEV);
         bind(fd, devices[i], target, flags);
     }

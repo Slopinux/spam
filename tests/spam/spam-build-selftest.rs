@@ -11,7 +11,9 @@
 //! (Stage 8 #11 part 4, D-139): the user packages a dependency, signs a
 //! repository with it using the real publisher commands and adds it; the recipe
 //! `deps`, which declares it, reads and runs it at /deps/greeter, cannot change it or reach
-//! SPAM's state, and the dependency is in the store but in no profile. In the image of
+//! SPAM's state, and the dependency is in the store but in no profile. At the end root
+//! installs a package with the programs of /bin, links lead there as on an installed system,
+//! and the user builds once more (spam-006). In the image of
 //! run-test-slopcc-package it runs the suite of slopcc-package.rs instead (D-219).
 #![no_std]
 #![no_main]
@@ -489,6 +491,43 @@ fn dependencies(c: &mut Checks, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// An installed system (spam-006): root installs a package with slopsh and slopbox, and
+/// /bin/slopsh and /bin/slopbox become links to it, as the installer makes them. The user's
+/// build then gives the package that it gave before, probes of /bin and / included.
+fn installed_system(c: &mut Checks, key: &str) -> Result<(), String> {
+    for (d, mode) in [("/home/guest/base", 0o700), ("/home/guest/base/payload", 0o755), ("/home/guest/base/payload/bin", 0o755),
+                      ("/home/guest/out7", 0o700)] {
+        mkdir(d, mode, USER)?;
+    }
+    for name in ["slopsh", "slopbox"] {
+        let program = read_file(&format!("/bin/{name}")).ok_or("read a program")?;
+        write_file(&format!("/home/guest/base/payload/bin/{name}"), &program, 0o755, USER)?;
+    }
+    write_file("/home/guest/base/package.toml", GREETLIB_TOML.replace("greetlib", "base").as_bytes(), 0o644, USER)?;
+    let r = spam(Some(USER), &["package", "/home/guest/base", "--sign-key", key, "--output", "/home/guest/base", "--json"]);
+    expect(c, &r, 0, "base-1.0-x86_64.slpkg", "installed: the base programs are packaged");
+    let public = json_field(&r.out, "public_key").ok_or("public key")?;
+    write_file("/fixtures/base.pub", format!("{public}\n").as_bytes(), 0o644, 0)?;
+    let r = spam(None, &["install", "/home/guest/base/base-1.0-x86_64.slpkg", "--key", "/fixtures/base.pub"]);
+    expect(c, &r, 0, "install", "installed: root installs them");
+    for name in ["slopsh", "slopbox"] {
+        let place = cs(&format!("/bin/{name}"));
+        let target = cs(&format!("/var/lib/spam/profiles/default/current/tree/bin/{name}"));
+        // SAFETY: both paths are terminated; this is the test VM's own /bin.
+        cvt(unsafe { ffi::unlinkat(ffi::AT_FDCWD, place.as_ptr(), 0) }, "unlink a program")?;
+        // SAFETY: as above.
+        cvt(unsafe { ffi::symlinkat(target.as_ptr(), ffi::AT_FDCWD, place.as_ptr()) }, "link a program")?;
+    }
+    let r = spam(Some(USER), &["build", "/fixtures/hello", "--sign-key", key, "--output", "/home/guest/out7",
+                               "--option", "GREETING=hi", "--no-cache"]);
+    expect(c, &r, 0, "built", "installed: a user builds a package on the installed system");
+    c.check(package("out7", "hello").is_some_and(|p| Some(p) == package("out1", "hello")),
+            "installed: it is the same package as before, so every probe was refused again");
+    c.check(spam(None, &["check"]).status == 0, "installed: the system's packages are as they were");
+    no_build_left(c, "installed");
+    Ok(())
+}
+
 fn checks(c: &mut Checks) -> Result<(), String> {
     for d in ["out1", "out2", "out3", "out4", "out5", "fail"] {
         mkdir(&format!("{}/{}", HOME, d), 0o700, USER)?;
@@ -572,7 +611,8 @@ fn checks(c: &mut Checks) -> Result<(), String> {
     let r = spam(Some(USER), &["build", "/fixtures/hello", "--sign-key", key, "--output", "/home/guest/out5", "--no-cache"]);
     expect(c, &r, 0, "built", "builds work again afterwards (default option)");
     c.check(package("out5", "hello").is_some_and(|p| p != first), "a different option value gives a different package");
-    dependencies(c, key)
+    dependencies(c, key)?;
+    installed_system(c, key)
 }
 
 fn selftest(_args: sloplibc::args::Args) -> i32 {

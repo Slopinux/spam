@@ -13,8 +13,10 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 from runpy import run_path
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -44,8 +46,9 @@ def become_root():
     return None
 
 
-def spam(*args, status=0, inside=None, program="spam", env=None):
-    """spam ARGS in the root directory `inside` (the live system)."""
+def spam(*args, status=0, inside=None, program="spam", env=None, file_size=None):
+    """spam ARGS in the root directory `inside` (the live system). With `file_size` a
+    file cannot be longer, so a write fails in the middle as on a full disk."""
     global commands
     commands += 1
     where = inside or live
@@ -53,6 +56,9 @@ def spam(*args, status=0, inside=None, program="spam", env=None):
     def enter():
         os.chroot(where)
         os.chdir("/")
+        if file_size is not None:
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (file_size, file_size))
     r = subprocess.run([f"/bin/{program}", *map(str, args)], executable=f"/bin/{program}", preexec_fn=enter,
                        env=dict(ENV, **(env or {})), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     assert status is None or r.returncode == status, (args, r)
@@ -154,6 +160,9 @@ class World:
         self.packages = [self.greet, self.one, self.extra, self.wants]
         self.repo = live / "repo/core"
         self.digest = self.publish(self.repo, self.packages, 1, roots=[self.s.root()])["1"]
+        self.second = live / "repo/second"
+        self.second_digest = self.s.publish(self.second, "second", roots=[self.s.root()], version=1,
+                                            packages=[(self.extra, f"p/{self.extra.name}")])["1"]
         # A later release of the same repository, for the installed system.
         self.next = live / "repo/next"
         shutil.copytree(self.repo, self.next)
@@ -353,6 +362,111 @@ def lock_and_configuration(w):
         broken.unlink()
 
 
+def repair(w):
+    """spam-007: a system that has lost its packages gets them back from outside, and
+    --root, which would write links to the place where it is mounted, refuses it."""
+    t = Target()
+    at = ["--sysroot", t.at]
+    w.add(*at)
+    for name in ("extra", "hello@1.0.0"):
+        value(*at, "install", name)
+    t.become_live()
+    good = value(*at, "history")
+    assert [r["packages"] for r in good] == [3, 1] and value(*at, "transaction", "list") == good, good
+    packages = t.names()
+    for name in ("extra", "hello"):
+        value("mark-dependency", name, inside=t.path)
+    value("autoremove", inside=t.path)
+    assert t.names() == set() and not (t.state / "profiles/default/current/tree/bin").exists()
+    # The same state directory by its path in this system: every change is refused.
+    root = ["--root", shown(t.state)]
+    value("profile", "create", "other", inside=t.path)
+    local = ["install", shown(w.extra), "--key", shown(w.key)]
+    # What an interrupted operation leaves, which the next change removes: not from here.
+    pending, unfinished = t.state / "profiles/default/current.next", t.state / f"repositories/s-{'0' * 32}.json"
+    os.symlink(os.readlink(t.state / "profiles/default/current"), pending)
+    unfinished.touch(0o600)
+    before = snapshot(t.state)
+    other = ["--profile", "other"]
+    for command in (["rollback"], ["rollback", "--dry-run"], ["check"], [*other, "check"], local, [*local, *other],
+                    [*local, *other, "--dry-run"], ["install", "extra", *other], ["autoremove"], ["clean", "--yes"],
+                    [*other, "clean", "--yes"], ["cache", "clean", "--yes"], ["profile", "create", "unused"],
+                    ["profile", "create", "unused", "--dry-run"], ["profile", "remove", "other", "--yes"],
+                    ["update"], ["upgrade"], [*other, "upgrade"], ["lock"], ["unlock"], [*other, "unlock"],
+                    ["repo", "remove", "core"], ["repo", "add", "second", shown(w.second), "--root-sha256", w.second_digest]):
+        e = error(*root, *command)
+        assert e["code"] == "other-place" and f"use --sysroot {t.at} instead of --root" in e["message"], (command, e)
+        assert snapshot(t.state) == before, command
+    for command in (["doctor"], ["doctor", "--fix", "--yes"]):
+        found = json.loads(spam(*root, *command, "--json", status=1).stdout)["problems"]
+        assert [f["code"] for f in found] == ["other-place"], found
+        assert snapshot(t.state) == before, command
+    assert value(*root, "list") == [] and value(*root, *other, "list") == []
+    # The right way removes both.
+    assert value(*at, "check")["ok"] and not pending.is_symlink() and not unfinished.exists()
+    # With --sysroot it works, and the system runs its programs again.
+    dry = value(*at, "rollback", good[0]["generation"], "--dry-run")
+    assert dry["would_change"] and not dry["changed"] and t.names() == set()
+    done = value(*at, "rollback", good[0]["generation"])
+    assert done["changed"] and done["sysroot"] == t.at and t.names() == packages, done
+    assert t.link("tree/bin/hello") == f"/var/lib/spam/store/{digest(w.one)}/root/bin/hello"
+    assert value(*at, "check")["ok"] and value("check", inside=t.path)["ok"]
+    program = "/var/lib/spam/profiles/default/current/tree/bin/hello"
+    r = subprocess.run([program], executable=program, preexec_fn=lambda: os.chroot(t.path), capture_output=True, timeout=30)
+    assert r.returncode == 0 and b"Slopinux" in r.stdout, r
+    # Also when packages are there, and for a state directory that somebody moved.
+    for command in (["remove", "extra"], ["rollback"], ["check"]):
+        assert error(*root, *command)["code"] == "other-place", command
+    shutil.copytree(t.state, live / "elsewhere", symlinks=True)
+    e = error("--root", "/elsewhere", "remove", "extra")
+    assert e["code"] == "other-place" and "they work only at /var/lib/spam" in e["message"], e
+    shutil.rmtree(live / "elsewhere")
+
+
+def full_disk(w):
+    """#15: a failed write leaves no file of its own, and what an older spam left of one goes."""
+    t = Target()
+    t.become_live()
+    shutil.copytree(live / "repo", t.path / "repo", symlinks=True)
+    here = {"inside": t.path}
+    add = ["repo", "add", "core", shown(w.repo), "--root-sha256", w.digest]
+    directory = t.state / "repositories"
+    for size in (0, 100, 400):
+        assert error(*add, file_size=size, **here)["code"] == "io", size
+        assert list(directory.iterdir()) == [], (size, list(directory.iterdir()))
+        assert value("check", **here)["removed"] == [] and value("doctor", **here)["ok"]
+    w.add(**here)
+    named, = directory.glob("s-*.json")
+    left = directory / f"s-{'0' * 32}.json"
+
+    def leave():
+        left.write_bytes(b"")
+        left.chmod(0o600)
+    leave()
+    problem, = json.loads(spam("doctor", "--json", status=1, **here).stdout)["problems"]
+    assert problem["code"] == "interrupted" and left.name in problem["message"] and problem["fix"], problem
+    assert value("doctor", "--fix", "--yes", **here)["problems"][0]["fixed"] and not left.exists()
+    leave()
+    assert value("check", **here)["removed"] == [f"repositories/{left.name}"] and not left.exists()
+    leave()
+    value("update", **here)
+    assert not left.exists() and sorted(p.name for p in directory.iterdir())[0] == "list.json"
+    # Any other mode, and a file that the list names, is not such a leftover.
+    leave()
+    left.chmod(0o640)
+    e = error("check", **here)
+    assert e["code"] == "modified" and "unexpected owner, mode or type" in e["message"], e
+    answer = json.loads(spam("doctor", "--fix", "--yes", "--json", status=1, **here).stdout)["problems"][0]
+    assert left.exists() and "spam does not change" not in answer["remedy"], answer
+    value("install", "extra", **here)  # which is why doctor must not say that
+    left.unlink()
+    named, = directory.glob("s-*.json")
+    named.chmod(0o600)
+    assert error("check", **here)["code"] == "invalid" and named.exists()
+    named.chmod(0o644)
+    assert value("check", **here)["ok"]
+
+
 def refusals(w):
     """Unsafe roots and roots that reach the live system change nothing."""
     good = Target("good")
@@ -476,6 +590,8 @@ def main():
     other_commands(w)
     completion(w)
     lock_and_configuration(w)
+    repair(w)
+    full_disk(w)
     refusals(w)
     counts = interrupted(w)
     first_boot(w)

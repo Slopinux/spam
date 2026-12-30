@@ -6,6 +6,7 @@ inject an error and a SIGKILL at every checkpoint of rollback and clean. Every
 path is under BUILD/test/spam-core; HOME always points there.
 """
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -305,6 +306,7 @@ def test(c):
     clean_matrix(c, at, val, history, generations, package, key)
     clean_finish_matrix(c, at, val, history, generations, package, key)
     oversized(c, val, error, package, key)
+    store_space(c, at, val, error, history, packages, package, key)
     shutil.rmtree(saved)
 
 
@@ -627,6 +629,137 @@ def clean_finish_matrix(c, at, val, history, generations, package, key):
     restore()
     shutil.rmtree(saved)
     c["matrix"].append(f"clean finish loop: {len(found)} checkpoints, error and SIGKILL at each")
+
+
+def store_space(c, at, val, error, history, packages, package, key):
+    """clean frees the packages that nothing needs any more (spam-008): not the ones of a
+    state, another profile, a lockfile or a running build. An error and a SIGKILL at every
+    checkpoint leave every kept state complete, and the next clean finishes."""
+    env, scratch, fault, snapshot = c["env"], c["scratch"], c["fault"], c["snapshot"]
+    state, saved = scratch / "history-space", scratch / "history-space-saved"
+    store = state / "store"
+    files = {name: package(name) for name in ("keep", "sa", "sb", "sc", "sd", "se", "sf")}
+    digest = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()}
+    name_of = {d: n for n, d in digest.items()}
+
+    def here(*args, **kw):
+        return val(*args, state=state, **kw)
+
+    def stored():
+        return {name_of.get(p.name, p.name) for p in store.iterdir()}
+
+    def size(path):
+        return sum(os.lstat(p).st_blocks * 512 for p in [path, *path.rglob("*")])
+
+    def older(profile=None):
+        """Four more states, so that no kept one has what was removed before."""
+        for command in ("protect", "unprotect", "protect", "unprotect"):
+            here(command, "keep", profile=profile)
+    here("install", files["keep"], "--key", key)
+    for name in ("sa", "sb", "sc"):
+        here("install", files[name], "--key", key)
+    for name in ("sa", "sb", "sc"):
+        here("remove", name)
+    # Three kept states still have them. Nothing is freed, and clean says why.
+    done = here("clean", "--yes")
+    assert stored() == {"keep", "sa", "sb", "sc"} and done["bytes"] == 0 and done["waiting_packages"] == 3, done
+    assert done["waiting_bytes"] == sum(size(store / digest[n]) for n in ("sa", "sb", "sc")), done
+    text = at("clean", state=state, json_output=False).stdout.decode()
+    assert "3 package(s) that are not installed any more stay for spam rollback" in text, text
+    older()
+    # Another profile, its lockfile and a build that runs each need one of the three.
+    for profile in ("work", "locked"):
+        here("profile", "create", profile)
+        here("install", files["keep"], "--key", key, profile=profile)
+    here("install", files["sa"], "--key", key, profile="work")
+    here("remove", "sa", profile="work")
+    here("install", files["sb"], "--key", key, profile="locked")
+    here("lock", profile="locked")
+    here("remove", "sb", profile="locked")
+    older("locked")
+    here("clean", "--yes", profile="locked")
+    build = os.open(store / digest["sc"], os.O_RDONLY)
+    fcntl.flock(build, fcntl.LOCK_SH)
+    here("clean", "--yes")
+    assert stored() == {"keep", "sa", "sb", "sc"}
+    os.close(build)
+    # What is not SPAM's, or not as SPAM made it, refuses the clean before anything goes.
+    older()
+    work = state / "profiles/work/generations"
+    record = next(p for p in work.glob("*/previous.json") if b"g-" in p.read_bytes())
+
+    def refused(damage, repair, code):
+        damage()
+        before = snapshot(state)
+        assert error("clean", "--yes", state=state)["code"] == code, damage
+        assert snapshot(state) == before
+        repair()
+    stray, extra = store / "stray", store / digest["sc"] / "stray"
+    refused(lambda: stray.write_bytes(b"x"), stray.unlink, "modified")
+    refused(lambda: extra.write_bytes(b"x"), extra.unlink, "modified")
+    good = record.read_bytes()
+    refused(lambda: record.write_bytes(b"{"), lambda: record.write_bytes(good), "invalid")
+    # The one that nobody needs goes, with what an interrupted install left.
+    left = store / f"stage-{'0' * 32}"
+    (left / "root/bin").mkdir(parents=True)
+    (left / "root/bin/part").write_bytes(b"x" * 5000)
+    for directory in (left, left / "root", left / "root/bin"):
+        directory.chmod(0o755 if c["ROOT"] else 0o700)
+    e = error("clean", state=state)
+    assert e["code"] == "confirm" and "1 package(s) that nothing needs and what 1 interrupted command(s) left" in e["message"], e
+    want = size(store / digest["sc"]) + size(left)
+    dry = here("clean", "--dry-run", "--yes")
+    assert dry["bytes"] == want and stored() == {"keep", "sa", "sb", "sc", left.name}, dry
+    assert {k: v for k, v in dry["plan"][-2].items() if k != "bytes"} == {
+        "action": "remove-package", "name": "sc", "version": "1.0.0", "archive": digest["sc"]}, dry
+    text = at("clean", "--yes", state=state, json_output=False).stdout.decode()
+    assert "1 package(s) that nothing needs and what 1 interrupted command(s) left in the store: " in text and "B freed" in text, text
+    assert stored() == {"keep", "sa", "sb"} and here("check")["ok"]
+    # A removed profile needs nothing, and neither does an unlocked one.
+    here("profile", "remove", "work", "--yes")
+    here("unlock", profile="locked")
+    assert here("clean", "--yes")["bytes"] > 0 and stored() == {"keep"} and here("check")["ok"]
+    assert here("list", profile="locked")[0]["name"] == "keep"
+    # A profile that never had a package has no state, but clean still looks at the store.
+    here("install", files["sf"], "--key", key)
+    here("remove", "sf")
+    shutil.rmtree(state / "profiles/default")
+    here("profile", "remove", "locked", "--yes")
+    assert here("clean", "--yes")["changed"] and stored() == set()
+    shutil.rmtree(state)
+
+    # Every checkpoint: the oldest state and two packages go, four states stay whole.
+    for name in ("keep", "sd", "se"):
+        here("install", files[name], "--key", key)
+    for name in ("sd", "se"):
+        here("remove", name)
+    here("install", files["sf"], "--key", key)
+    here("remove", "sf")
+    here("protect", "keep")
+    rows = history(state=state)
+    kept = [r["generation"] for r in rows[:4]]
+    shutil.copytree(state, saved, symlinks=True)
+    calibration = at("clean", "--yes", executable=fault, state=state)
+    found = [l.split()[2] for l in calibration.stderr.decode().splitlines() if l.startswith("fault-step:")]
+    assert found[-6:] == ["object-retired", "object-emptying", "object-removed"] * 2, found
+    assert found.index("object-retired") > len(found) - 1 - found[::-1].index("generation-removed"), found
+    final = stored()
+    assert final == {"keep", "sf"}, final
+    for number in range(1, len(found) + 1):
+        for killed in [False, True]:
+            shutil.rmtree(state)
+            shutil.copytree(saved, state, symlinks=True)
+            injected = dict(env, SPAM_TEST_STEP=str(number), SPAM_TEST_KILL="1" if killed else "0")
+            at("clean", "--yes", executable=fault, state=state, environment=injected, status=-9 if killed else 1)
+            assert here("check")["ok"], (number, killed)
+            for generation in kept[1:]:
+                assert here("rollback", generation, "--dry-run")["ok"], (number, killed, generation)
+            here("clean", "--yes")
+            assert stored() == final and [r["generation"] for r in history(state=state)] == kept, (number, killed)
+            assert here("rollback", kept[2])["changed"] and here("check")["ok"]
+    shutil.rmtree(state)
+    shutil.rmtree(saved)
+    c["matrix"].append(f"clean of the store: {len(found)} checkpoints, error and SIGKILL at each")
 
 
 def oversized(c, val, error, package, key):
