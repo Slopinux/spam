@@ -224,7 +224,7 @@ read a complete old or new database/tree; writers do not edit the active generat
 A failure after the rename has an explicit `commit-uncertain` result: inspect
 `spam check` before retrying. Retry validates the actual pointer, removes a checked
 stale pending pointer under the lock and can adopt a fully prepared store object.
-Incomplete staging directories and historical data are retained and never activated.
+Incomplete staging directories and historical data are retained until `spam clean` and never activated.
 History, rollback and the removal of old generations are #12 part 1 (D-131, "History,
 rollback and clean" below).
 
@@ -345,7 +345,7 @@ remove unrelated packages. `autoremove` computes reachability from every explici
 or protected package in the selected profile, retaining their full dependency
 closures and removing only unreachable dependency records together. It deactivates
 files without deleting retained store objects or old generations; `spam clean`
-(#12 part 1, D-131) removes old generations, never store objects.
+(D-131, spam-008) removes old generations and frees the packages that nothing needs then.
 
 In the running system's default profile, `autoremove` also keeps the active
 `slopbase` and packages supplying `/init` or the image's links in `/bin` and `/libexec`,
@@ -1311,15 +1311,14 @@ choice awaiting the owners (D-139 lists the alternatives).
   the field D-133 reserved; a recipe without dependencies keeps its D-133 key.
   Computed from the signed metadata, so a cache hit fetches nothing.
 - **What is left behind.** Store objects and cached archives of build dependencies are
-  in no profile and are kept, like the objects `remove` leaves. `spam clean` (D-131)
-  removes no store object, so a running build's objects stay; `spam cache clean`
+  in no profile and are kept, like the objects `remove` leaves, until `spam clean`
+  (spam-008). It leaves the objects that a running build uses; `spam cache clean`
   (D-138) removes cached archives and builds. `spam check` audits every store object under `STATE/store/`, including
   those no profile uses, and reports damage with its digest and path (D-192);
   `spam doctor` reports damaged objects no active profile covers once. An install or build
   that reuses a damaged object names its digest, package name/version and recovery:
   remove that `STATE/store/<sha>/` directory and the next install or build unpacks
-  the archive again. Removing store objects no generation uses is still #12 cleanup
-  work (D-139 C5, answered in D-192 for audit and reporting).
+  the archive again (D-192).
 - **Scope.** The scope the build runs in, which is always the user's (or `--root`'s):
   `spam build` refuses root and `--system` needs root. A user's build never uses the
   system scope's repositories.
@@ -2368,8 +2367,8 @@ previous state. A malformed ID is a usage error. Rolling back to the current
 state changes nothing. JSON adds `"restored": ID`.
 
 **`clean [--yes]`** (per profile) keeps the current state and the 3 listed states
-before it and removes the older listed states. It never removes store objects,
-generations the history does not list (reported as `unlisted`), or retired and
+before it and removes the older listed states. Then it frees the store, see below. It never
+removes generations the history does not list (reported as `unlisted`), or retired and
 staged profiles. It needs `--yes` whenever it would remove something, also with
 `--dry-run` (error `confirm`). JSON adds `kept` and `unlisted`; plan entries
 `remove-state` (oldest first) and `finish-removal`. Before anything is removed,
@@ -2387,6 +2386,30 @@ removed) and `generation-removed` per state; a rollback has the
 publish checkpoints of every other generation switch (12 for a profile with two
 exact aliases, more with `~/.local/bin`).
 
+**What `clean` frees** (spam-008). `remove` and `upgrade` leave the old packages in the store, so that
+`rollback` works without a download. `clean` removes a package from the store when none of these
+needs it any more:
+
+- a state of any profile that is still there after this clean, listed or not;
+- the lockfile of any profile;
+- a `spam build` that is running and uses it as a build dependency.
+
+A removed profile needs nothing. `clean` also removes what an interrupted install left in the store. It
+says how much space it freed, and how much is kept only for `rollback` or a lock:
+
+```text
+clean complete: removed 1 earlier state(s) of profile default, 3 package(s) that nothing needs: 72.4 MiB freed; kept 4 state(s)
+2 package(s) that are not installed any more stay for spam rollback or a lock: 1.2 MiB
+```
+
+So a package that was removed a moment ago stays until three more changes were made. The store
+belongs to all profiles, but `clean` removes the states of one profile only: use `--profile NAME` for
+the others. A damaged state of any profile, an unknown entry in the store or a modified unused package
+refuses the whole clean. A program that still runs from a removed package goes on. After a power cut
+the next `clean` finishes. JSON adds `bytes`, `waiting_packages`, `waiting_bytes` and the plan entries
+`remove-package` (`name`, `version`, `archive`, `bytes`) and `remove-interrupted-package` (`bytes`).
+Checkpoints per package: `object-retired`, `object-emptying`, `object-removed`.
+
 **Limits:** `clean` reads at most 32,768 entries of `generations/`; above that it
 refuses (`invalid`, nothing removed) and says so, while `history` and `check`
 still work. Measured before D-121, `history` and `clean` took time that grew with
@@ -2394,8 +2417,7 @@ the square of the number of states, from sloplibc's old first-fit allocator
 (measurements in D-131); D-121 bounds every allocator call, and they have not been
 re-measured since.
 
-**Unfinished:** Removing store objects no generation
-uses, abandoned generations and retired profiles is left to the owners' answers on
+**Unfinished:** Removing abandoned generations and retired profiles is left to the owners' answers on
 D-131's questions.
 
 ### Development workflow

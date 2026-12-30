@@ -6720,3 +6720,20 @@ raised, its exit status and its class are unchanged. Host case
 - **No new file or field.** The links themselves say where they work, also in states that an older SPAM
   made. An empty state has none, so the other generations and profiles are looked at too.
 - **A moved state directory** was already refused by the audit, but with a text about modified files.
+
+## spam-008 — `spam clean` frees the packages that nothing needs
+
+- **Date:** 2026-12-30 · **Status:** implemented (#16).
+- **Problem:** a removed or replaced package stayed in the store for ever. No command freed the space.
+- **Decision:** `clean` also removes store objects that no remaining generation of any profile, no
+  lockfile and no running build needs. README.md has the rules. No new command, and `--yes` as before.
+- **Generations that the history does not list count too.** SPAM keeps them, so they must stay complete.
+- **A removed profile does not count.** No command can bring it back; its directory
+  `.removed-NAME-HEX` stays, but its links may lead nowhere. The owners may want this otherwise.
+- **Power cut:** the old generations are gone from the disk first. Then an object is renamed to a staging
+  name, that is synced, and only then its files are removed. Under its digest an object is
+  always complete.
+- **Second `spam`:** `clean` holds the scope lock from the plan to the end. A build gives that lock back
+  before its script runs, so it holds a shared `flock` on each build dependency.
+- **Not covered:** a build of SPAM 0.2.1 or older that runs during `clean` has no such lock and can
+  lose its build dependency. The build then fails; nothing is damaged.

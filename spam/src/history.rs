@@ -17,8 +17,8 @@
 //! current one and the `KEEP` states before it. Each removed generation is first
 //! renamed to `.clean-g-HEX` (one rename: it leaves the history at once), then
 //! removed entry by entry without following any link; an interrupted removal is
-//! finished by the next `clean`. Store objects, generations the history does not
-//! list, retired and staged profiles are never removed here.
+//! finished by the next `clean`. Generations the history does not list, retired and
+//! staged profiles are never removed. `clean` then frees the store (store_clean.rs).
 use crate::{
     database::{self, Database},
     fs::{self, Error, Fd, Policy, Result},
@@ -45,6 +45,8 @@ pub const FORMAT: u64 = 1;
 pub const KEEP: usize = 3;
 /// The prefix of a generation `clean` has taken out of the history and is removing.
 pub const RETIRED: &str = ".clean-";
+/// The checkpoint after the first entry of a generation is gone.
+const EMPTYING: &str = "generation-emptying";
 /// Bounds of one generation's removal: directory levels below it and entries.
 const MAX_DEPTH: usize = 256;
 const MAX_ENTRIES: usize = 262_144;
@@ -134,8 +136,8 @@ pub fn kept(states: usize) -> usize {
     states.min(KEEP + 1)
 }
 
-/// What `clean` will do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What `clean` will do with the states.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cleanup {
     /// Listed states that stay, newest first.
     pub kept: Vec<String>,
@@ -153,7 +155,7 @@ impl Cleanup {
     }
     /// The plan entries: finishing retired removals first, then each state
     /// in the order it is removed (oldest first).
-    pub fn plan(&self) -> Json {
+    pub fn plan(&self) -> Vec<Json> {
         let mut plan: Vec<Json> = self
             .retired
             .iter()
@@ -170,7 +172,7 @@ impl Cleanup {
                 ("generation", Json::String(id.clone())),
             ])
         }));
-        Json::Array(plan)
+        plan
     }
 }
 
@@ -459,7 +461,7 @@ impl Store {
         let generations_shown = format!("{}/generations", self.target.shown_profile());
         hook("checked")?;
         for name in &plan.retired {
-            remove_tree(&self.generations, name, &generations_shown, policy, hook)?;
+            remove_tree(&self.generations, name, &generations_shown, policy, hook, EMPTYING)?;
             self.generations.sync()?;
             hook("generation-removed")?;
         }
@@ -468,7 +470,7 @@ impl Store {
             self.generations.rename(id, &self.generations, &retired)?;
             self.generations.sync()?;
             hook("generation-retired")?;
-            remove_tree(&self.generations, &retired, &generations_shown, policy, hook)?;
+            remove_tree(&self.generations, &retired, &generations_shown, policy, hook, EMPTYING)?;
             self.generations.sync()?;
             hook("generation-removed")?;
         }
@@ -557,30 +559,61 @@ fn inspect_links(dir: &Fd, path: &str, shown: &str, owner: u32, dev: u64, depth:
     Ok(())
 }
 
+/// Open the directory `name` of `parent` (shown as `shown`), of the scope's owner, and say on
+/// which file system it is.
+fn open_owned(parent: &Fd, name: &str, shown: &str, policy: Policy) -> Result<(Fd, u64)> {
+    let st = fs::lstat(parent, name)?;
+    if st.st_mode & ffi::S_IFMT != ffi::S_IFDIR || st.st_uid != policy.owner() {
+        return Err(Error::Dirty(format!("{}/{} is not a directory owned by the scope's owner", shown, name)));
+    }
+    Ok((open_same(parent, name, &st)?, st.st_dev))
+}
+
+/// The space on the disk that `remove_tree` of the same directory frees. What it would
+/// refuse is refused here, before anything is removed.
+pub(crate) fn usage(parent: &Fd, name: &str, shown: &str, policy: Policy) -> Result<u64> {
+    fn below(dir: &Fd, shown: &str, owner: u32, dev: u64, depth: usize) -> Result<u64> {
+        if depth > MAX_DEPTH + 1 {
+            return Err(Error::Invalid("a stored package is nested too deeply to be removed"));
+        }
+        let blocks = |st: &ffi::Stat| u64::try_from(st.st_blocks).unwrap_or(0) * 512;
+        let mut total = blocks(&dir.stat()?);
+        for child in dir.children(shown)? {
+            let st = fs::lstat(dir, &child)?;
+            let here = format!("{}/{}", shown, child);
+            if st.st_uid != owner || st.st_dev != dev {
+                return Err(Error::Dirty(format!("{}: foreign owner or another file system", here)));
+            }
+            total += match st.st_mode & ffi::S_IFMT {
+                ffi::S_IFDIR => below(&open_same(dir, &child, &st)?, &here, owner, dev, depth + 1)?,
+                ffi::S_IFLNK | ffi::S_IFREG => blocks(&st),
+                _ => return Err(Error::Dirty(format!("unexpected entry {}", here))),
+            };
+        }
+        Ok(total)
+    }
+    let (dir, dev) = open_owned(parent, name, shown, policy)?;
+    below(&dir, &format!("{}/{}", shown, name), policy.owner(), dev, 0)
+}
+
 /// Remove the directory `name` of `parent` and everything below it. Links are
 /// removed, never followed; every directory is opened without following a link
 /// and checked to be the one lstat saw; every entry must belong to the scope's
 /// owner and lie on the parent's file system, else the removal stops (the
-/// already removed part of a retired generation stays removed).
-fn remove_tree(parent: &Fd, name: &str, shown_generations: &str, policy: Policy, hook: Hook) -> Result<()> {
-    let owner = policy.owner();
-    let st = fs::lstat(parent, name)?;
-    if st.st_mode & ffi::S_IFMT != ffi::S_IFDIR || st.st_uid != owner {
-        return Err(Error::Dirty(format!("generations/{} is not a directory owned by the scope's owner", name)));
-    }
-    let dir = open_same(parent, name, &st)?;
-    let shown = format!("{}/{}", shown_generations, name);
-    empty(&dir, &shown, owner, st.st_dev, 0, Some(hook))?;
+/// already removed part stays removed). `first`: the checkpoint after the first
+/// entry is gone (a fault there leaves a half-removed directory, which never has
+/// the name of a whole one: it was renamed first).
+pub(crate) fn remove_tree(parent: &Fd, name: &str, shown: &str, policy: Policy, hook: Hook, first: &str) -> Result<()> {
+    let (dir, dev) = open_owned(parent, name, shown, policy)?;
+    empty(&dir, &format!("{}/{}", shown, name), policy.owner(), dev, 0, Some((hook, first)))?;
     drop(dir);
     parent.remove_dir(name)
 }
 
-/// Remove everything below `dir`. `first`: the checkpoint `generation-emptying`
-/// after the first entry of a generation is gone (a fault there leaves a
-/// half-removed generation, which is never a listed one: it was renamed first).
-fn empty(dir: &Fd, shown: &str, owner: u32, dev: u64, depth: usize, mut first: Option<Hook>) -> Result<()> {
+/// Remove everything below `dir`, with the checkpoint `first` of `remove_tree`.
+fn empty(dir: &Fd, shown: &str, owner: u32, dev: u64, depth: usize, mut first: Option<(Hook, &str)>) -> Result<()> {
     if depth > MAX_DEPTH + 1 {
-        return Err(Error::Invalid("a generation is nested too deeply to be removed"));
+        return Err(Error::Invalid("a directory is nested too deeply to be removed"));
     }
     // A package directory may lack the owner's write bit; this directory is
     // being removed, so it is made writable for its owner first.
@@ -600,8 +633,8 @@ fn empty(dir: &Fd, shown: &str, owner: u32, dev: u64, depth: usize, mut first: O
             ffi::S_IFLNK | ffi::S_IFREG => dir.unlink(&child)?,
             _ => return Err(Error::Dirty(format!("unexpected entry {}", child))),
         }
-        if let Some(hook) = first.take() {
-            hook("generation-emptying")?;
+        if let Some((hook, label)) = first.take() {
+            hook(label)?;
         }
     }
     dir.sync()

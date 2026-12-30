@@ -1637,6 +1637,10 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   with an error and a SIGKILL at each of rollback's 12 and clean's 8 checkpoints
   (after every cut `check` passes, the history is a chain of the kept states plus
   an unbroken newer part of the removed ones, and a retry reaches the new state).
+  `store_space()` (spam-008): `clean` keeps a package that a state, another profile, a
+  lockfile or a held object needs, frees it afterwards with exactly the reported size, refuses
+  unknown and modified entries with nothing changed, and finishes after an error and a
+  SIGKILL at each of 20 checkpoints, with every kept state still complete.
   After the independent review (2026-12-12): the symbolic-link cases check
   `invalid` and the path; a listed generation replaced by a link to an identical
   copy; a damaged listed state (database missing, garbage, or another state's)
@@ -2051,7 +2055,7 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   --install` of a new version (`locked`); with build-dependency store objects,
   cached archives, a build-cache entry, a leftover build directory and a
   `.spam-build-` temporary file, `doctor` (also `--fix --yes`) reports and changes
-  nothing, `clean` leaves them, `cache clean` empties both cache directories, and
+  nothing, `clean` frees only the build dependency (spam-008), `cache clean` empties both cache directories, and
   `clean` and `cache clean` during a held build leave its objects and the build
   finishes. `cache_contention()` holds a writer at publication, checks cleanup
   returns `busy` and a second build waits at lookup or publication, and separately

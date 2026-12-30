@@ -3,8 +3,8 @@
 //! `STATE/profiles/NAME/{current,generations}` belong to one profile). Prepared
 //! objects/generations are never active until current is renamed. Each new
 //! generation records the one it replaced in `previous.json` (D-131); history,
-//! rollback and the cleanup of old generations are in history.rs. Store objects
-//! and abandoned generations are retained.
+//! rollback and the cleanup of old generations are in history.rs, that of store
+//! objects in store_clean.rs. Abandoned generations are retained.
 use crate::{
     aliases,
     database::{self, Database, File, Record, Tree},
@@ -829,8 +829,8 @@ pub fn audit_object(objects: &Fd, state: &str, policy: Policy, record: &Record) 
 }
 /// Check an object no profile record covers: its archive's SHA-256 equals its
 /// directory name, its structure and checksums are valid (without a publisher
-/// key), and its `root/` matches the archive's manifest.
-fn audit_unprofiled_object(objects: &Fd, state: &str, policy: Policy, digest: &str) -> Result<()> {
+/// key), and its `root/` matches the archive's manifest. Returns what it is.
+pub(crate) fn audit_unprofiled_object(objects: &Fd, state: &str, policy: Policy, digest: &str) -> Result<Record> {
     let object = open_object(objects, state, policy, digest)?;
     let raw = read_archive(&object, state, digest)?;
     check_archive(&raw, state, digest, None)?;
@@ -839,10 +839,12 @@ fn audit_unprofiled_object(objects: &Fd, state: &str, policy: Policy, digest: &s
     let root = object_root(&object, state, policy, digest)?;
     let shown = format!("{state}/store/{digest}/root");
     audit_directory(&root, &expected.files, policy.owner(), &shown)?;
-    audit_object_entries(&object, state, digest)
+    audit_object_entries(&object, state, digest)?;
+    Ok(expected)
 }
-/// A retained staging directory (`stage-` and 32 lowercase hex digits).
-fn staging_name(name: &str) -> bool {
+/// A staging directory (`stage-` and 32 lowercase hex digits): of an install that did not
+/// finish it, or of a `clean` that did not finish removing it.
+pub(crate) fn staging_name(name: &str) -> bool {
     name.strip_prefix("stage-").is_some_and(|hex| {
         hex.len() == 32
             && hex
@@ -852,7 +854,7 @@ fn staging_name(name: &str) -> bool {
 }
 /// Audit every object directory in `objects` (`STATE/store/`, shown as
 /// `state`), skipping digests in `covered` (already audited with their profile
-/// record). Retained staging directories are ignored; any other entry is
+/// record). Staging directories are ignored; any other entry is
 /// unmanaged. `children()` bounds the iteration at 32,768 entries.
 pub(crate) fn audit_objects(objects: &Fd, state: &str, policy: Policy, covered: &[&str]) -> Result<()> {
     let shown = format!("{state}/store");
@@ -862,7 +864,11 @@ pub(crate) fn audit_objects(objects: &Fd, state: &str, policy: Policy, covered: 
             if covered.contains(&name.as_str()) {
                 continue;
             }
-            audit_unprofiled_object(objects, state, policy, &name)?;
+            match audit_unprofiled_object(objects, state, policy, &name) {
+                // A reader without the lock: `clean` has just taken it away.
+                Err(_) if matches!(lstat(objects, &name), Err(Error::Io(ffi::ENOENT))) => {}
+                checked => drop(checked?),
+            }
             continue;
         }
         if staging_name(&name) {

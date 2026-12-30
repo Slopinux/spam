@@ -30,6 +30,7 @@ pub mod patch_apply;
 pub mod fs;
 pub mod database;
 pub mod store;
+pub mod store_clean;
 pub mod cli;
 pub mod resolver;
 pub mod versions;

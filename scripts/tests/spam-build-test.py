@@ -1950,9 +1950,13 @@ def management(repo):
         check(rep["ok"] and rep["problems"] == [], f"management: doctor {extra} {rep}")
         check((tree("store"), tree("build"), tree("build-cache")) == kept, f"management: doctor {extra} changes nothing")
     run(st, "check")
-    # clean removes old states only (D-131): never a store object, the build cache or a build directory.
-    j("clean", "--yes")
-    check((tree("store"), tree("build"), tree("build-cache")) == kept, "management: clean leaves the build's files")
+    # clean removes old states (D-131) and the dependency that only the build needed (spam-008),
+    # never a package of a state, the build cache or a build directory.
+    compiler = next(x for x in kept[0] if x.endswith("/root/bin/cc")).removesuffix("/root/bin/cc")
+    needed = [x for x in kept[0] if not x.startswith(compiler)]
+    check(needed != kept[0] and j("clean", "--yes")["bytes"] > 0, "management: clean frees the build dependency")
+    check((tree("store"), tree("build"), tree("build-cache")) == (needed, *kept[1:]), "management: clean leaves the build's other files")
+    kept = (needed, *kept[1:])
     # Validate both directories before the first unlink.
     cached = tree("cache")
     check(cached != [], "management: dependency archives cached")
@@ -1983,7 +1987,7 @@ def management(repo):
         if not line or line.startswith("fault-hold:"):
             break
     during = tree("store")
-    j("clean", "--yes")
+    check(during != needed and j("clean", "--yes")["bytes"] == 0, "management: clean sees that the build needs its dependency")
     j("cache", "clean", "--yes")
     check(tree("store") == during, "management: the running build's objects stay")
     p.stdin.write(b"x")
@@ -1993,6 +1997,8 @@ def management(repo):
     p.stdout.close()
     p.stderr.close()
     check(p.returncode == 0 and (hout / "app-1.0-x86_64.slpkg").exists(), f"management: the held build finishes {rest}")
+    j("clean", "--yes")
+    check(tree("store") == needed, "management: clean frees the dependency after the build")
     run(st, "check")
 
 
