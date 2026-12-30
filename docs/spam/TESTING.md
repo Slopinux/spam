@@ -63,6 +63,8 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   and `/libexec`. Each link to `libexec/passwd` is tested alone, including
   an alias with a different name. The provider must survive `autoremove`
   and refuse `remove --yes` until the last link is removed.
+  A non-UTF-8 alias must still protect its target, and an unrelated link
+  with a non-UTF-8 target must not prevent removal.
 - `make run-test-spam-core` boots a QEMU-only PID 1 selftest that creates a test
   home/key/package, drops CLI children to uid/gid 1000, installs a signed package,
   executes an installed original ELF, checks queries, reasons, protection, dry-run,

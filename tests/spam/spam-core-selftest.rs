@@ -854,7 +854,20 @@ fn system(c: &mut Checks) -> Result<()> {
         spam_as(c, None, &["info", "accounts"], 0, "keep the linked libexec provider");
         directory.unlink(name)?;
     }
-    spam_as(c, None, &["remove", "accounts"], 0, "remove the provider after the last link is gone");
+    // Linux permits arbitrary non-NUL bytes in names and link targets.
+    let alias = b"alias-\xff\0";
+    let target = b"/var/lib/spam/profiles/default/current/tree/libexec/passwd\0";
+    // SAFETY: both directories are open and all strings are NUL-terminated.
+    unsafe {
+        fs::cvt(ffi::symlinkat(target.as_ptr().cast(), bin.0, alias.as_ptr().cast()))?;
+        fs::cvt(ffi::symlinkat(b"/other/\xfe\0".as_ptr().cast(), libexec.0, b"other\0".as_ptr().cast()))?;
+    }
+    spam_as(c, None, &["autoremove"], 0, "scan non-UTF8 aliases and unrelated targets");
+    spam_as(c, None, &["info", "accounts"], 0, "a non-UTF8 alias protects its provider");
+    // SAFETY: the name is terminated and unlinkat removes only this leaf.
+    fs::cvt(unsafe { ffi::unlinkat(bin.0, alias.as_ptr().cast(), 0) })?;
+    spam_as(c, None, &["remove", "accounts"], 0, "remove despite an unrelated non-UTF8 target");
+    libexec.unlink("other")?;
     Ok(())
 }
 /// Stage 8 #12 part 1 (D-131) in the system scope: an ordinary user reads the

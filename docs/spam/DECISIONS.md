@@ -6684,7 +6684,9 @@ raised, its exit status and its class are unchanged. Host case
   and the owners of files named by the image's absolute links from `/init`, `/bin` and
   `/libexec` into the current tree as roots for `autoremove`. Check the normalized
   state path so `--root /var/lib/spam` gets the same protection. Read the links
-  without following them. Other profiles and staging stores stay independent.
+  without following them. Compare external names and targets as bytes:
+  an alias need not be UTF-8 to refer to a package file. SPAM state entries
+  still require UTF-8. Other profiles and staging stores stay independent.
 - **Why:** `slopbase` has no files. The install reason can change, and the image
   can still depend on the linked files after intentional removal of the metapackage.
   `--allow-remove-system` applies to one explicit removal only. Neither `--yes`

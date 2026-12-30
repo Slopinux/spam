@@ -108,7 +108,9 @@ pub fn cstr(s: &str) -> Result<CString> {
 }
 /// Stat one directory-relative path without following a final symlink.
 pub fn lstat(root: &Fd, path: &str) -> Result<ffi::Stat> {
-    let path = cstr(path)?;
+    lstat_raw(root, &cstr(path)?)
+}
+pub(crate) fn lstat_raw(root: &Fd, path: &CStr) -> Result<ffi::Stat> {
     let mut st = core::mem::MaybeUninit::zeroed();
     // SAFETY: st has the C ABI size/alignment, and path is terminated.
     cvt(unsafe { ffi::fstatat(root.0, path.as_ptr(), st.as_mut_ptr(), 0x100) })?;
@@ -432,7 +434,10 @@ impl Fd {
         cvt(unsafe { ffi::symlinkat(target.as_ptr(), self.0, path.as_ptr()) }).map(|_| ())
     }
     pub fn readlink(&self, path: &str) -> Result<String> {
-        let path = cstr(path)?;
+        String::from_utf8(self.readlink_raw(&cstr(path)?)?)
+            .map_err(|_| Error::Invalid("link target is not UTF-8"))
+    }
+    pub(crate) fn readlink_raw(&self, path: &CStr) -> Result<Vec<u8>> {
         let mut buffer = [0u8; 4096];
         // SAFETY: writable buffer length and terminated path match their pointers.
         let n = unsafe {
@@ -449,9 +454,7 @@ impl Fd {
         if n as usize == buffer.len() {
             return Err(Error::Invalid("link target too long"));
         }
-        core::str::from_utf8(&buffer[..n as usize])
-            .map(ToString::to_string)
-            .map_err(|_| Error::Invalid("link target is not UTF-8"))
+        Ok(buffer[..n as usize].to_vec())
     }
     pub fn rename(&self, old: &str, destination: &Fd, new: &str) -> Result<()> {
         let old = cstr(old)?;
@@ -473,6 +476,17 @@ impl Fd {
     /// Read the entries of this directory in name order. `shown` is the path
     /// the error names when the directory exceeds the 32,768-entry bound.
     pub fn children(&self, shown: &str) -> Result<Vec<String>> {
+        self.entries(shown, |name| {
+            core::str::from_utf8(name)
+                .map(ToString::to_string)
+                .map_err(|_| Error::Invalid("non-UTF8 state entry"))
+        })
+    }
+    /// External directories can contain aliases with arbitrary byte names.
+    pub(crate) fn raw_children(&self, shown: &str) -> Result<Vec<CString>> {
+        self.entries(shown, |name| CString::new(name).map_err(|_| Error::Invalid("NUL in path")))
+    }
+    fn entries<T: Ord>(&self, shown: &str, decode: impl Fn(&[u8]) -> Result<T>) -> Result<Vec<T>> {
         let copy = self.dir(".")?;
         // SAFETY: copy owns a readable directory fd. fdopendir takes ownership on success.
         let dir = unsafe { ffi::fdopendir(copy.0) };
@@ -516,18 +530,17 @@ impl Fd {
                     .iter()
                     .position(|&b| b == 0)
                     .ok_or(Error::Invalid("unterminated directory entry"))?;
-                let text = core::str::from_utf8(&raw[..end])
-                    .map_err(|_| Error::Invalid("non-UTF8 state entry"))?;
-                if text == "." || text == ".." {
+                let name = &raw[..end];
+                if name == b"." || name == b".." {
                     continue;
                 }
-                if text.contains('/') || text.is_empty() {
+                if name.contains(&b'/') || name.is_empty() {
                     return Err(Error::Invalid("invalid directory entry name"));
                 }
                 if names.len() >= 32768 {
                     return Err(Error::TooManyEntries(shown.to_string()));
                 }
-                names.push(text.to_string());
+                names.push(decode(name)?);
             }
         })();
         // SAFETY: ownership was transferred from copy, and dir is closed exactly once.

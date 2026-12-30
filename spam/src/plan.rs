@@ -29,22 +29,22 @@ impl Store {
                 other => other?,
             };
             // Older first-boot images link /init straight into the profile.
-            let names = if path == "/" { vec!["init".into()] } else { dir.children(path)? };
+            let names = if path == "/" { vec![fs::cstr("init")?] } else { dir.raw_children(path)? };
             for name in names {
-                let stat = match fs::lstat(&dir, &name) {
+                let stat = match fs::lstat_raw(&dir, &name) {
                     Err(Error::Io(ffi::ENOENT)) if path == "/" => continue,
                     other => other?,
                 };
                 if stat.st_mode & ffi::S_IFMT == ffi::S_IFLNK {
-                    if let Some(target) = dir.readlink(&name)?.strip_prefix(&prefix) {
-                        targets.insert(alloc::string::String::from(target));
+                    if let Some(target) = dir.readlink_raw(&name)?.strip_prefix(prefix.as_bytes()) {
+                        targets.insert(target.to_vec());
                     }
                 }
             }
         }
         for (root, p) in roots.iter_mut().zip(&self.db.packages) {
             *root = self.db.is_default(p)
-                && (p.name == "slopbase" || p.files.iter().any(|f| targets.contains(&f.path)));
+                && (p.name == "slopbase" || p.files.iter().any(|f| targets.contains(f.path.as_bytes())));
         }
         Ok(roots)
     }
