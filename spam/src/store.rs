@@ -149,6 +149,46 @@ pub fn lock(root: &Fd, create: bool) -> Result<Fd> {
     }
     Ok(lock)
 }
+/// Refuse a state directory that is somewhere else than its links say, as the disk
+/// of another system that is mounted here: what is written now would lead to a place
+/// that this system has and the other one has not (spam-007). Every writer asks this
+/// under the scope lock, before it recovers or changes anything, whichever profile it
+/// is for and whether or not that one has a generation.
+pub(crate) fn check_place(target: &Target, root: &Fd) -> Result<()> {
+    let Some(place) = linked_place(root, &target.profile).filter(|place| *place != target.link_state()) else {
+        return Ok(());
+    };
+    let path = target.shown_state();
+    let advice = match (place.as_str(), path.strip_suffix(scope::SYSTEM_STATE)) {
+        (scope::SYSTEM_STATE, Some(other)) if !other.is_empty() && target.sysroot.is_none() => {
+            format!("use --sysroot {other} instead of --root to work on the system there")
+        }
+        _ => format!("they work only at {place}"),
+    };
+    Err(crate::repos::error(
+        "other-place",
+        format!("the links of the packages in {path} lead to {place}: {advice}; nothing was changed"),
+    ))
+}
+/// Where the links of a state's trees lead: the first one that names a store object, in
+/// the active generation of `profile` if it has one, else in any other of the scope.
+/// What cannot be read here is left to the checks that report it.
+fn linked_place(root: &Fd, profile: &str) -> Option<String> {
+    let tree = |generations: &Fd, id: &str| store_link(&generations.dir(id).ok()?.dir("tree").ok()?);
+    let profiles = root.dir("profiles").ok()?;
+    let active = || {
+        let home = profiles.dir(profile).ok()?;
+        let current = home.readlink("current").ok()?;
+        let id = current.strip_prefix("generations/").filter(|id| database::generation(id))?;
+        tree(&home.dir("generations").ok()?, id)
+    };
+    active().or_else(|| {
+        profiles.children("profiles").ok()?.iter().find_map(|name| {
+            let generations = profiles.dir(name).ok()?.dir("generations").ok()?;
+            generations.children("generations").ok()?.iter().find_map(|id| tree(&generations, id))
+        })
+    })
+}
 /// The default profile's link record without creating or locking anything
 /// (planning a first install into a missing or inactive profile).
 pub fn peek_record(target: &Target, directory: &str) -> Result<links::Loaded> {
@@ -296,6 +336,7 @@ pub fn open_scope(target: &Target, access: Access) -> Result<Opened> {
     } else {
         Some(lock(&root, write)?)
     };
+    check_place(target, &root)?;
     // Decided under the lock: another process may have installed meanwhile.
     let presence = presence(&root, &target.profile)?;
     if presence == Presence::Absent && named {
@@ -382,6 +423,9 @@ impl Store {
         } else {
             Some(lock(&root, write)?)
         };
+        if write {
+            check_place(target, &root)?;
+        }
         Self::locked(target, root, lock, access).map(Some)
     }
     /// Open a profile under a scope lock the caller already holds (`lock` is
@@ -517,37 +561,8 @@ impl Store {
         let covered: Vec<&str> = self.db.packages.iter().map(|p| p.archive.as_str()).collect();
         audit_objects(&self.objects, &self.path, self.policy(), &covered)
     }
-    /// Refuse a state directory that is somewhere else than its links say, as the disk
-    /// of another system that is mounted here: what is written now would lead to a place
-    /// that this system has and the other one has not (spam-007).
     pub(crate) fn check_place(&self) -> Result<()> {
-        let Some(place) = self.linked_place().filter(|place| *place != self.link_state) else {
-            return Ok(());
-        };
-        let advice = match (place.as_str(), self.path.strip_suffix(scope::SYSTEM_STATE)) {
-            (scope::SYSTEM_STATE, Some(other)) if !other.is_empty() && self.target.sysroot.is_none() => {
-                format!("use --sysroot {other} instead of --root to work on the system there")
-            }
-            _ => format!("they work only at {place}"),
-        };
-        Err(crate::repos::error(
-            "other-place",
-            format!("the links of the packages in {} lead to {}: {}; nothing was changed", self.path, place, advice),
-        ))
-    }
-    /// Where the links of this state's trees lead: the first one that names a store
-    /// object, in the active generation if it has one, else in any other of the scope.
-    /// What cannot be read here is left to the checks that report it.
-    fn linked_place(&self) -> Option<String> {
-        let tree = |generations: &Fd, id: &str| store_link(&generations.dir(id).ok()?.dir("tree").ok()?);
-        if let Some(place) = tree(&self.generations, &self.db.id) {
-            return Some(place);
-        }
-        let profiles = self.root.dir("profiles").ok()?;
-        profiles.children("profiles").ok()?.iter().find_map(|name| {
-            let generations = profiles.dir(name).ok()?.dir("generations").ok()?;
-            generations.children("generations").ok()?.iter().find_map(|id| tree(&generations, id))
-        })
+        check_place(&self.target, &self.root)
     }
     /// Audit every record, then (with an active generation) validate the expected
     /// alias trees' link graphs and compare `tree/` and `aliases/` exactly.

@@ -93,6 +93,7 @@ pub fn create(target: &Target, name: &str, dry: bool, hook: Hook) -> Result<bool
     let policy = target.policy();
     if dry {
         if let Some(root) = store::open_target(target, false)? {
+            store::check_place(target, &root)?;
             if store::presence(&root, name)? != Presence::Absent {
                 return Err(Error::Exists(name.to_string()));
             }
@@ -102,6 +103,7 @@ pub fn create(target: &Target, name: &str, dry: bool, hook: Hook) -> Result<bool
     let root = store::open_target(target, true)?
         .ok_or(Error::Invalid("state directory"))?;
     let _lock = store::lock(&root, true)?;
+    store::check_place(target, &root)?;
     let profiles = root.managed_dir("profiles", true, policy)?;
     if store::presence(&root, name)? != Presence::Absent {
         return Err(Error::Exists(name.to_string()));
@@ -140,6 +142,7 @@ pub fn remove(target: &Target, name: &str, yes: bool, dry: bool, hook: Hook) -> 
         Err(Error::Io(ffi::ENOENT)) => return Err(store::no_profile(name)),
         other => other?,
     };
+    store::check_place(&named, &root)?;
     hook("locked")?;
     let access = if dry { Access::Read } else { Access::Write };
     // Both stay alive (holding the lock) until the commit.

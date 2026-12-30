@@ -6714,7 +6714,8 @@ raised, its exit status and its class are unchanged. Host case
   links named `/mnt/var/lib/spam/store/…`, so the system on that disk still did not start.
 - **Decision:** `history`, `transaction list` and `rollback` accept `--sysroot`; `check` did already. Before
   every change and in `check`, SPAM looks at the first link into the store that a state directory has. If
-  it leads to another state directory, the command is refused with the way that works.
+  it leads to another state directory, the command is refused with the way that works. It looks right
+  after taking the scope lock, before it recovers anything, and for every profile.
 - **Why not repair the links instead:** `--root` cannot know where a directory will be later. Its meaning,
   an independent state directory at this place, stays.
 - **No new file or field.** The links themselves say where they work, also in states that an older SPAM

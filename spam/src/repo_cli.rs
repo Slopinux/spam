@@ -52,6 +52,7 @@ fn writer(target: &Target, create: bool) -> Result<Option<(Fd, Fd)>> {
         return Ok(None);
     };
     let lock = store::lock(&root, true)?;
+    store::check_place(target, &root)?;
     Ok(Some((root, lock)))
 }
 

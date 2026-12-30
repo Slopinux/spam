@@ -2088,7 +2088,9 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   - `full_disk` (#15): `repo add` whose writes fail in the middle leaves no file, and `check`,
     `doctor --fix` and `update` remove the file that spam 0.2.1 left;
   - `repair` (spam-007): a target that lost all packages gets them back with `rollback` from outside
-    and runs its program. `--root` with its state directory is refused, and so is a moved one.
+    and runs its program. `--root` with its state directory is refused, and so is a moved one. 25
+    commands, also for a profile without packages, leave the whole state as it was, with a pending
+    pointer and an unfinished repository file in it (`spam-build` has the same for `spam build`);
 - `run-test-spam-repo` (`tests/spam/sysroot-steps.rs`) does in QEMU what needs real root: a new
   filesystem, the running system's directories bind-mounted into a target or as one, a directory of
   an ordinary user, then the filesystem mounted elsewhere, entered with `chroot`, upgraded and

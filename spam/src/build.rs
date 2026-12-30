@@ -23,6 +23,7 @@ use crate::patch;
 use crate::recipe::{self, CacheInput, Origin, Recipe};
 use crate::recipe_archive;
 use crate::sandbox::{self, Bind, Limits, Outcome, Spec};
+use crate::scope::{self, Kind, Target};
 use crate::store::{self, Hook};
 use crate::tar;
 use alloc::collections::BTreeMap;
@@ -613,13 +614,29 @@ pub(crate) struct Staged {
     _work: Work,
 }
 
+/// The scope's state directory, created when missing. One that is somewhere else than its
+/// links say is refused as by every other command that writes there (spam-007).
+fn open_state(state: &str) -> Result<Fd> {
+    let root = store::open_root(state, fs::Policy::Private, true, false)?.ok_or(Error::Invalid("state root"))?;
+    let target = Target {
+        kind: Kind::User,
+        state: state.to_string(),
+        profile: scope::DEFAULT.to_string(),
+        bin: None,
+        public: false,
+        sysroot: None,
+    };
+    store::check_place(&target, &root)?;
+    Ok(root)
+}
+
 /// Only manifest-derived names enter this fresh private directory. The
 /// sandbox sees the same inputs as a local build, never the archive itself.
 pub(crate) fn from_repository(
     request: &Request, verified: recipe_archive::Verified<'_>, runner: Runner, hook: Hook,
     temporary_output: bool,
 ) -> Result<Staged> {
-    let root = store::open_root(request.state, fs::Policy::Private, true, false)?.ok_or(Error::Invalid("state root"))?;
+    let root = open_state(request.state)?;
     let parent = root.private_dir("build", true)?;
     let name = fs::random_name("recipe-")?;
     let dir = parent.mkdir_mode(&name, 0o700)?;
@@ -669,7 +686,7 @@ fn from_dir(request: &Request, dir: Fd, runner: Runner, hook: Hook, named: bool)
         Ok(_) => return Err(fail(format!("{}/{} already exists; remove it or choose another --output", request.output, inputs.file))),
         Err(e) => return Err(e),
     }
-    let root = store::open_root(request.state, fs::Policy::Private, true, false)?.ok_or(Error::Invalid("state root"))?;
+    let root = open_state(request.state)?;
     let state = store::normal(request.state);
     // Resolved from signed metadata alone, under the scope lock (D-139); nothing
     // is fetched before the cache was consulted.

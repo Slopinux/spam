@@ -143,6 +143,9 @@ pub fn prepare(target: &Target, dry: bool, hook: Hook) -> Result<Cleaning> {
     if let Some(root) = store::open_target(target, false)? {
         if !dry {
             cleaning.lock = Some(store::lock(&root, true)?);
+        }
+        store::check_place(target, &root)?;
+        if !dry {
             hook("locked")?;
         }
         inspect(&mut cleaning, &root, DIRECTORY, policy, dry, hook)?;

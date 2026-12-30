@@ -832,6 +832,41 @@ fn system(c: &mut Checks) -> Result<()> {
     let message = input.read("refusal-second", 4096, false)?;
     let advice = b"spam use essential@0.9.0";
     c.check(message.windows(advice.len()).any(|w| w == advice), "the refusal names the switch to the other version");
+    // A version without the linked program (older than the good one), one where it cannot be
+    // run and one where it is a link to such a file (both newer) are never named.
+    let mut worse = files.clone();
+    worse[1].path = "bin/essential-other".into();
+    let mut plain = files.clone();
+    plain[1].mode = 0o644;
+    let mut link = worse.clone();
+    link[1].mode = 0o644;
+    link.insert(1, package::Entry { path: "bin/essential".into(), mode: 0o777, content: package::Content::Symlink("essential-other".into()) });
+    for (version, content) in [("0.8.0", &worse), ("0.9.2", &plain), ("0.9.3", &link)] {
+        let text = meta("essential", version).replace("runtime = []", "runtime = ['support']");
+        input.write_new("essential-worse.slpkg", &package::build(&text, content, &fixture::SEED)?)?;
+        spam_as(c, None, &["install", "/input/essential-worse.slpkg", "--key", key], 0, "install a version that does not fit");
+        input.unlink("essential-worse.slpkg")?;
+    }
+    spam_as(c, None, &["use", "essential@1.0.0"], 0, "the running system uses the first version again");
+    let refusal = spawn_with(None, "/bin/slopsh",
+        &["-c", "/bin/spam remove essential@1.0.0 --yes 2>/input/refusal-fit"], &ROOT_ENV, None)?;
+    c.check(refusal == status(1), "refuse the version in use beside versions that do not fit");
+    let message = input.read("refusal-fit", 4096, false)?;
+    c.check(message.windows(advice.len()).any(|w| w == advice), "the refusal names the version that fits");
+    c.check(!message.windows(6).any(|w| w == b"@0.8.0" || w == b"@0.9.2" || w == b"@0.9.3"),
+        "and none that would break the link");
+    spam_as(c, None, &["remove", "essential@0.9.0"], 0, "remove the only version that fits");
+    let refusal = spawn_with(None, "/bin/slopsh",
+        &["-c", "/bin/spam remove essential@1.0.0 --yes 2>/input/refusal-none"], &ROOT_ENV, None)?;
+    c.check(refusal == status(1), "refuse the version in use when none fits");
+    let message = input.read("refusal-none", 4096, false)?;
+    c.check(!message.windows(8).any(|w| w == b"spam use"), "the refusal names no switch then");
+    c.check(message.windows(21).any(|w| w == b"--allow-remove-system"), "but the deliberate way");
+    for version in ["essential@0.8.0", "essential@0.9.2", "essential@0.9.3"] {
+        spam_as(c, None, &["remove", version], 0, "a version that is not in use can be removed");
+    }
+    spam_as(c, None, &["install", "/input/essential-second.slpkg", "--key", key], 0, "install the good version again");
+    spam_as(c, None, &["use", "essential@1.0.0"], 0, "stay on the first version");
     spam_as(c, None, &["use", "essential@0.9.0"], 0, "follow the advice");
     spam_as(c, None, &["remove", "essential@1.0.0"], 0, "the version that is not in use can be removed");
     spam_as(c, None, &["remove", "essential@0.9.0", "--yes"], 1, "the last version is still refused");

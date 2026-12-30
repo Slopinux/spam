@@ -209,7 +209,14 @@ impl Prepared {
             let o = store::open_scope(target, access)?;
             (o.store, o.root, o.lock)
         } else {
-            (Store::open(target, access)?, None, None)
+            let store = Store::open(target, access)?;
+            if store.is_none() {
+                // So a plan refuses what the commit would.
+                if let Some(root) = store::open_target(target, false)? {
+                    store::check_place(target, &root)?;
+                }
+            }
+            (store, None, None)
         };
         let mut installed = Vec::new();
         // The profile's lockfile (D-135) and --locked-from (spam-003): repository
@@ -467,7 +474,6 @@ impl Prepared {
             if !s.db.packages.is_empty() || !s.db.selections.is_empty() {
                 return Err(Error::Busy);
             }
-            s.check_place()?;
             self.store = Some(s);
         }
         let s = self

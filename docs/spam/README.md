@@ -350,9 +350,11 @@ files without deleting retained store objects or old generations; `spam clean`
 In the running system's default profile, `autoremove` also keeps the active
 `slopbase` and packages supplying `/init` or the image's links in `/bin` and `/libexec`,
 including their dependencies. Changing the install reason does not disable this.
-`remove` refuses those active packages even with `--yes`. If another version of the
-package is installed, switch to it with `spam use NAME@VERSION`; then the old one can
-be removed. Otherwise only an explicit `remove NAME --allow-remove-system` overrides
+`remove` refuses those active packages even with `--yes`. If another installed version of
+the package can take its place, the refusal names it: switch to it with `spam use
+NAME@VERSION`; then the old one can be removed. SPAM names only a version that `use` accepts
+and with which every link of the running system still leads to a regular file with at least
+the same permissions. It does not run the programs. Otherwise only an explicit `remove NAME --allow-remove-system` overrides
 this check. It can leave the machine unable to boot. Dependency and pin checks still apply.
 
 ### Versions and aliases (Stage 8 #7, D-090)
@@ -799,21 +801,28 @@ written:
 #### Repair a system that does not start (spam-007)
 
 If a change of its packages is the reason, start another Slopinux on that computer, for example the
-Live ISO, and go back to the state before that change. Here `/dev/vda2` is the root filesystem:
+Live ISO, and go back to the state before that change. `history` shows which one that is. Here
+`/dev/vda2` is the root filesystem and `g-…` stands for the ID of that state:
 
 ```sh
 mkdir /mnt
 mount -t ext4 /dev/vda2 /mnt
-spam --sysroot /mnt history          # the states, newest first
-spam --sysroot /mnt rollback         # to the state before the current one, or give an ID from history
+spam --sysroot /mnt history                    # the states, newest first
+spam --sysroot /mnt rollback g-… --dry-run     # shows what would change
+spam --sysroot /mnt rollback g-…
 spam --sysroot /mnt check
 umount /mnt
 ```
 
+Without an ID, `rollback` goes back one change only, and a second `rollback` undoes the first.
+`check` compares the installed packages with their files. It cannot tell that a program is
+missing because no installed package has it.
+
 Do not use `--root /mnt/var/lib/spam` for this. With `--root`, SPAM writes links to the place where
 the directory is now, and in the system on that disk they would lead nowhere. SPAM compares this
 with the links that are there: every change and `check` are refused with the code `other-place` if
-they lead to another state directory. `list` and other queries still work.
+they lead to another state directory. That holds for every profile, also one without packages, and
+nothing is changed or repaired before. `list` and other queries still work.
 
 ### Build sandbox (Stage 8 #11 part 1, D-112)
 

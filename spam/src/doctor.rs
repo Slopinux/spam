@@ -145,6 +145,10 @@ pub fn run(target: &Target, apply: bool, hook: Hook) -> Result<Report> {
             }
         }
     };
+    if let Err(e) = store::check_place(target, &root) {
+        r.error("state", "", &target.shown_state(), &e);
+        return Ok(r);
+    }
     if apply {
         hook("locked")?;
     }

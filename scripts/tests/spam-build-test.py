@@ -879,6 +879,14 @@ def install():
     res = subprocess.run([str(fixture), "build", str(r), "--sign-key", str(key), "--output", str(o2), "--install", "--profile", "dev", "--root", str(istate)],
                          env=env, capture_output=True)
     check(res.returncode == 0 and (istate / "profiles/dev/current/tree/bin/built").exists(), f"install: --profile {res.stderr}")
+    # A state directory that somebody moved is refused before the build writes there (spam-007).
+    moved, o3 = d / "moved", fresh("install-moved")
+    istate.rename(moved)
+    before = sorted(str(p) for p in moved.rglob("*"))
+    res = subprocess.run([str(fixture), "build", str(r), "--sign-key", str(key), "--output", str(o3), "--json", "--root", str(moved)],
+                         env=env, capture_output=True)
+    check(res.returncode == 1 and json.loads(res.stderr)["error"]["code"] == "other-place", f"install: moved state {res.stderr}")
+    check(sorted(str(p) for p in moved.rglob("*")) == before and not list(o3.iterdir()), "install: nothing was written there")
 
 
 def package_recipe():

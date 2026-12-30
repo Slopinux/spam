@@ -160,6 +160,9 @@ class World:
         self.packages = [self.greet, self.one, self.extra, self.wants]
         self.repo = live / "repo/core"
         self.digest = self.publish(self.repo, self.packages, 1, roots=[self.s.root()])["1"]
+        self.second = live / "repo/second"
+        self.second_digest = self.s.publish(self.second, "second", roots=[self.s.root()], version=1,
+                                            packages=[(self.extra, f"p/{self.extra.name}")])["1"]
         # A later release of the same repository, for the installed system.
         self.next = live / "repo/next"
         shutil.copytree(self.repo, self.next)
@@ -379,11 +382,28 @@ def repair(w):
     root = ["--root", shown(t.state)]
     value("profile", "create", "other", inside=t.path)
     local = ["install", shown(w.extra), "--key", shown(w.key)]
-    before = snapshot(t.path / "var/lib/spam/profiles")
-    for command in (["rollback"], ["rollback", "--dry-run"], ["check"], local, [*local, "--profile", "other"], ["autoremove"]):
+    # What an interrupted operation leaves, which the next change removes: not from here.
+    pending, unfinished = t.state / "profiles/default/current.next", t.state / f"repositories/s-{'0' * 32}.json"
+    os.symlink(os.readlink(t.state / "profiles/default/current"), pending)
+    unfinished.touch(0o600)
+    before = snapshot(t.state)
+    other = ["--profile", "other"]
+    for command in (["rollback"], ["rollback", "--dry-run"], ["check"], [*other, "check"], local, [*local, *other],
+                    [*local, *other, "--dry-run"], ["install", "extra", *other], ["autoremove"], ["clean", "--yes"],
+                    [*other, "clean", "--yes"], ["cache", "clean", "--yes"], ["profile", "create", "unused"],
+                    ["profile", "create", "unused", "--dry-run"], ["profile", "remove", "other", "--yes"],
+                    ["update"], ["upgrade"], [*other, "upgrade"], ["lock"], ["unlock"], [*other, "unlock"],
+                    ["repo", "remove", "core"], ["repo", "add", "second", shown(w.second), "--root-sha256", w.second_digest]):
         e = error(*root, *command)
         assert e["code"] == "other-place" and f"use --sysroot {t.at} instead of --root" in e["message"], (command, e)
-    assert snapshot(t.path / "var/lib/spam/profiles") == before and value(*root, "list") == []
+        assert snapshot(t.state) == before, command
+    for command in (["doctor"], ["doctor", "--fix", "--yes"]):
+        found = json.loads(spam(*root, *command, "--json", status=1).stdout)["problems"]
+        assert [f["code"] for f in found] == ["other-place"], found
+        assert snapshot(t.state) == before, command
+    assert value(*root, "list") == [] and value(*root, *other, "list") == []
+    # The right way removes both.
+    assert value(*at, "check")["ok"] and not pending.is_symlink() and not unfinished.exists()
     # With --sysroot it works, and the system runs its programs again.
     dry = value(*at, "rollback", good[0]["generation"], "--dry-run")
     assert dry["would_change"] and not dry["changed"] and t.names() == set()
