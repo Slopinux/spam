@@ -59,6 +59,10 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   The versioned database and argument parsers join `spam-fuzz` (12,000 inputs each).
   Ancestor regressions retain refusal of group/other-writable paths above private
   state leaves, including a non-root caller's own sticky directory (D-088).
+- The system removal cases in `run-test-spam-core` cover `/init`, `/bin`
+  and `/libexec`. Each link to `libexec/passwd` is tested alone, including
+  an alias with a different name. The provider must survive `autoremove`
+  and refuse `remove --yes` until the last link is removed.
 - `make run-test-spam-core` boots a QEMU-only PID 1 selftest that creates a test
   home/key/package, drops CLI children to uid/gid 1000, installs a signed package,
   executes an installed original ELF, checks queries, reasons, protection, dry-run,

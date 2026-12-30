@@ -840,6 +840,21 @@ fn system(c: &mut Checks) -> Result<()> {
     spam_as(c, None, &["info", "support"], 0, "keep the dependency of /init");
     root.rename("test-init", &root, "init")?;
     spam_as(c, None, &["remove", "essential"], 0, "an unlinked program can be removed");
+    // Test each link alone: another root must not hide a missed lookup.
+    let libexec = root.mkdir_mode("libexec", 0o755)?;
+    files[0].path = "libexec".into();
+    files[1].path = "libexec/passwd".into();
+    input.write_new("accounts.slpkg", &package::build(&meta("accounts", "1.0.0"), &files, &fixture::SEED)?)?;
+    spam_as(c, None, &["install", "/input/accounts.slpkg", "--key", key], 0, "install libexec provider");
+    spam_as(c, None, &["mark-dependency", "accounts"], 0, "make the provider collectible");
+    for (directory, name) in [(&bin, "passwd"), (&libexec, "account-helper")] {
+        directory.link(name, "/var/lib/spam/profiles/default/current/tree/libexec/passwd")?;
+        spam_as(c, None, &["remove", "accounts", "--yes"], 1, "refuse removal of a linked libexec provider");
+        spam_as(c, None, &["autoremove"], 0, "collect with a single link to libexec/passwd");
+        spam_as(c, None, &["info", "accounts"], 0, "keep the linked libexec provider");
+        directory.unlink(name)?;
+    }
+    spam_as(c, None, &["remove", "accounts"], 0, "remove the provider after the last link is gone");
     Ok(())
 }
 /// Stage 8 #12 part 1 (D-131) in the system scope: an ordinary user reads the
