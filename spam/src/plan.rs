@@ -78,10 +78,18 @@ impl Store {
         self.audit()?;
         let at = versions::find(&self.db, spec, Bare::Unique)?;
         if !allow_system && self.system_roots()?[at] {
-            return Err(Error::Confirm(format!(
-                "{} is part of the running system; removing it may prevent boot. To remove it explicitly pass --allow-remove-system",
-                self.db.packages[at].name
-            )));
+            let used = &self.db.packages[at];
+            let other = self.db.packages.iter().find(|p| p.name == used.name && p.version != used.version);
+            return Err(Error::Confirm(match other {
+                Some(p) => format!(
+                    "{} is the version that the running system uses. To remove it, first switch to the other one: spam use {}",
+                    versions::identity(&used.name, &used.version), versions::identity(&p.name, &p.version)
+                ),
+                None => format!(
+                    "{} is part of the running system; removing it may prevent boot. To remove it explicitly pass --allow-remove-system",
+                    used.name
+                ),
+            }));
         }
         let mut db = self.db.clone();
         let removed = db.packages.remove(at);

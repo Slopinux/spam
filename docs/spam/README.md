@@ -350,9 +350,10 @@ files without deleting retained store objects or old generations; `spam clean`
 In the running system's default profile, `autoremove` also keeps the active
 `slopbase` and packages supplying `/init` or the image's links in `/bin` and `/libexec`,
 including their dependencies. Changing the install reason does not disable this.
-`remove` refuses those active packages even with `--yes`. Only an explicit
-`remove NAME --allow-remove-system` overrides this check. It can leave the
-machine unable to boot. Dependency and pin checks still apply.
+`remove` refuses those active packages even with `--yes`. If another version of the
+package is installed, switch to it with `spam use NAME@VERSION`; then the old one can
+be removed. Otherwise only an explicit `remove NAME --allow-remove-system` overrides
+this check. It can leave the machine unable to boot. Dependency and pin checks still apply.
 
 ### Versions and aliases (Stage 8 #7, D-090)
 

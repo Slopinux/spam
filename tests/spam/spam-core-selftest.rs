@@ -820,6 +820,21 @@ fn system(c: &mut Checks) -> Result<()> {
     spam_as(c, None, &["autoremove"], 0, "keep programs even without slopbase");
     spam_as(c, None, &["remove", "essential", "--yes"], 1, "refuse the program linked in /bin");
     spam_as(c, None, &["info", "essential"], 0, "the running system still has the program");
+    // With a second version the safe way is to switch first, and the refusal says so.
+    let second = meta("essential", "0.9.0").replace("runtime = []", "runtime = ['support']");
+    files[1].path = "bin/essential".into();
+    input.write_new("essential-second.slpkg", &package::build(&second, &files, &fixture::SEED)?)?;
+    spam_as(c, None, &["install", "/input/essential-second.slpkg", "--key", key], 0, "install a second version");
+    spam_as(c, None, &["use", "essential@1.0.0"], 0, "the running system uses the first version");
+    let refusal = spawn_with(None, "/bin/slopsh",
+        &["-c", "/bin/spam remove essential@1.0.0 --yes 2>/input/refusal-second"], &ROOT_ENV, None)?;
+    c.check(refusal == status(1), "refuse the version in use");
+    let message = input.read("refusal-second", 4096, false)?;
+    let advice = b"spam use essential@0.9.0";
+    c.check(message.windows(advice.len()).any(|w| w == advice), "the refusal names the switch to the other version");
+    spam_as(c, None, &["use", "essential@0.9.0"], 0, "follow the advice");
+    spam_as(c, None, &["remove", "essential@1.0.0"], 0, "the version that is not in use can be removed");
+    spam_as(c, None, &["remove", "essential@0.9.0", "--yes"], 1, "the last version is still refused");
     spam_as(c, None, &["info", "support"], 0, "keep the program dependency without slopbase");
     spam_as(c, None, &["remove", "essential", "--allow-remove-system", "--dry-run"], 0,
         "an explicit override can be previewed");
