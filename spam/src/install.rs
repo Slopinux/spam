@@ -458,6 +458,7 @@ impl Prepared {
             if !s.db.packages.is_empty() || !s.db.selections.is_empty() {
                 return Err(Error::Busy);
             }
+            s.check_place()?;
             self.store = Some(s);
         }
         let s = self

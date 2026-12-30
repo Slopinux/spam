@@ -517,9 +517,42 @@ impl Store {
         let covered: Vec<&str> = self.db.packages.iter().map(|p| p.archive.as_str()).collect();
         audit_objects(&self.objects, &self.path, self.policy(), &covered)
     }
+    /// Refuse a state directory that is somewhere else than its links say, as the disk
+    /// of another system that is mounted here: what is written now would lead to a place
+    /// that this system has and the other one has not (spam-007).
+    pub(crate) fn check_place(&self) -> Result<()> {
+        let Some(place) = self.linked_place().filter(|place| *place != self.link_state) else {
+            return Ok(());
+        };
+        let advice = match (place.as_str(), self.path.strip_suffix(scope::SYSTEM_STATE)) {
+            (scope::SYSTEM_STATE, Some(other)) if !other.is_empty() && self.target.sysroot.is_none() => {
+                format!("use --sysroot {other} instead of --root to work on the system there")
+            }
+            _ => format!("they work only at {place}"),
+        };
+        Err(crate::repos::error(
+            "other-place",
+            format!("the links of the packages in {} lead to {}: {}; nothing was changed", self.path, place, advice),
+        ))
+    }
+    /// Where the links of this state's trees lead: the first one that names a store
+    /// object, in the active generation if it has one, else in any other of the scope.
+    /// What cannot be read here is left to the checks that report it.
+    fn linked_place(&self) -> Option<String> {
+        let tree = |generations: &Fd, id: &str| store_link(&generations.dir(id).ok()?.dir("tree").ok()?);
+        if let Some(place) = tree(&self.generations, &self.db.id) {
+            return Some(place);
+        }
+        let profiles = self.root.dir("profiles").ok()?;
+        profiles.children("profiles").ok()?.iter().find_map(|name| {
+            let generations = profiles.dir(name).ok()?.dir("generations").ok()?;
+            generations.children("generations").ok()?.iter().find_map(|id| tree(&generations, id))
+        })
+    }
     /// Audit every record, then (with an active generation) validate the expected
     /// alias trees' link graphs and compare `tree/` and `aliases/` exactly.
     pub fn audit(&self) -> Result<()> {
+        self.check_place()?;
         for p in &self.db.packages {
             self.audit_record(p)?;
         }
@@ -981,6 +1014,17 @@ pub(crate) fn build_tree(root: &Fd, owners: &Tree, state: &str) -> Result<()> {
         }
     }
     root.sync()
+}
+/// The state directory in the first link below `dir` that `build_tree` wrote for a file.
+fn store_link(dir: &Fd) -> Option<String> {
+    dir.children("tree").ok()?.iter().find_map(|name| match dir.readlink(name) {
+        Ok(text) => {
+            let mut parts = text.match_indices("/store/").map(|(at, word)| (&text[..at], &text[at + word.len()..]));
+            let object = |rest: &str| rest.split_once("/root/").is_some_and(|(digest, _)| database::unhex32(digest).is_ok());
+            parts.find(|(state, rest)| state.starts_with('/') && object(rest)).map(|(state, _)| state.to_string())
+        }
+        Err(_) => store_link(&dir.dir(name).ok()?),
+    })
 }
 fn expected_file(root: &Fd, leaf: &str, file: &File, owner: u32) -> Result<()> {
     let st = lstat(root, leaf)?;

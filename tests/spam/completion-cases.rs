@@ -322,7 +322,7 @@ fn positions(c: &mut Checks) {
     // `--sysroot` leaves the commands and options that work with it (spam-001).
     let first = offered(&["--sysroot", "/mnt"], "");
     c.check(
-        first == list(&["check", "import", "install", "list", "lock", "repo", "update", "verify"]),
+        first == list(&["check", "history", "import", "install", "list", "lock", "repo", "rollback", "transaction", "update", "verify"]),
         "completion: the commands for --sysroot",
     );
     c.check(offered(&["--sysroot", "/mnt", "repo"], "") == list(&["add", "list", "remove", "update"]), "completion: repo for --sysroot");

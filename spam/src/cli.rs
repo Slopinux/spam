@@ -65,7 +65,8 @@ Each profile has STATE/profiles/NAME/current/tree/ and current/aliases/NAME@VERS
 --profile NAME selects one (default: default). --root DIR selects another state directory.
 --sysroot DIR (root only) selects the system scope of another system whose root is mounted at
 DIR, for example a new disk: its state is DIR/var/lib/spam and works once DIR is /. For install,
-import, list, verify, check, lock --dry-run, update and repo add, remove, list and update.
+import, list, verify, check, history, rollback, lock --dry-run, update and repo add, remove, list
+and update. A system that does not start is repaired with --sysroot DIR rollback.
 bootstrap DIR REQUEST is another spelling of --sysroot DIR install REQUEST.
 Local candidates: --with FILE.slpkg (repeatable); --with-optional enables optional dependencies.
 Dependency commands: deps NAME[@VERSION], rdeps NAME[@VERSION], graph NAME[@VERSION], autoremove.
@@ -514,13 +515,13 @@ fn sysroot_arguments(o: &mut Options) -> core::result::Result<(), String> {
         return Err("--sysroot does not work with install --build: spam never builds a recipe as root".to_string());
     }
     let accepted = match o.command.as_str() {
-        "install" | "import" | "list" | "verify" | "check" | "update" => true,
+        "install" | "import" | "list" | "verify" | "check" | "update" | "history" | "transaction" | "rollback" => true,
         "repo" => matches!(o.sub.as_deref(), Some("add" | "remove" | "list" | "update")),
         "lock" => o.dry,
         _ => false,
     };
     if !accepted {
-        return Err("--sysroot works with install, import, list, verify, check, lock --dry-run, update and repo add, remove, list or update".to_string());
+        return Err("--sysroot works with install, import, list, verify, check, history, rollback, lock --dry-run, update and repo add, remove, list or update".to_string());
     }
     o.system = true;
     o.sysroot = Some(path);

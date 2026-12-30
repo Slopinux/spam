@@ -2081,6 +2081,8 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
     directories into the live system. The whole live system, with times and inodes, is unchanged;
   - an error and a kill at every checkpoint of an install into an empty and a filled target;
   - the target moved and used as `/`: `check`, `verify`, running a program, `upgrade`, `rollback`.
+  - `repair` (spam-007): a target that lost all packages gets them back with `rollback` from outside
+    and runs its program. `--root` with its state directory is refused, and so is a moved one.
 - `run-test-spam-repo` (`tests/spam/sysroot-steps.rs`) does in QEMU what needs real root: a new
   filesystem, the running system's directories bind-mounted into a target or as one, a directory of
   an ordinary user, then the filesystem mounted elsewhere, entered with `chroot`, upgraded and

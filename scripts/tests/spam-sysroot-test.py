@@ -353,6 +353,50 @@ def lock_and_configuration(w):
         broken.unlink()
 
 
+def repair(w):
+    """spam-007: a system that has lost its packages gets them back from outside, and
+    --root, which would write links to the place where it is mounted, refuses it."""
+    t = Target()
+    at = ["--sysroot", t.at]
+    w.add(*at)
+    for name in ("extra", "hello@1.0.0"):
+        value(*at, "install", name)
+    t.become_live()
+    good = value(*at, "history")
+    assert [r["packages"] for r in good] == [3, 1] and value(*at, "transaction", "list") == good, good
+    packages = t.names()
+    for name in ("extra", "hello"):
+        value("mark-dependency", name, inside=t.path)
+    value("autoremove", inside=t.path)
+    assert t.names() == set() and not (t.state / "profiles/default/current/tree/bin").exists()
+    # The same state directory by its path in this system: every change is refused.
+    root = ["--root", shown(t.state)]
+    value("profile", "create", "other", inside=t.path)
+    local = ["install", shown(w.extra), "--key", shown(w.key)]
+    before = snapshot(t.path / "var/lib/spam/profiles")
+    for command in (["rollback"], ["rollback", "--dry-run"], ["check"], local, [*local, "--profile", "other"], ["autoremove"]):
+        e = error(*root, *command)
+        assert e["code"] == "other-place" and f"use --sysroot {t.at} instead of --root" in e["message"], (command, e)
+    assert snapshot(t.path / "var/lib/spam/profiles") == before and value(*root, "list") == []
+    # With --sysroot it works, and the system runs its programs again.
+    dry = value(*at, "rollback", good[0]["generation"], "--dry-run")
+    assert dry["would_change"] and not dry["changed"] and t.names() == set()
+    done = value(*at, "rollback", good[0]["generation"])
+    assert done["changed"] and done["sysroot"] == t.at and t.names() == packages, done
+    assert t.link("tree/bin/hello") == f"/var/lib/spam/store/{digest(w.one)}/root/bin/hello"
+    assert value(*at, "check")["ok"] and value("check", inside=t.path)["ok"]
+    program = "/var/lib/spam/profiles/default/current/tree/bin/hello"
+    r = subprocess.run([program], executable=program, preexec_fn=lambda: os.chroot(t.path), capture_output=True, timeout=30)
+    assert r.returncode == 0 and b"Slopinux" in r.stdout, r
+    # Also when packages are there, and for a state directory that somebody moved.
+    for command in (["remove", "extra"], ["rollback"], ["check"]):
+        assert error(*root, *command)["code"] == "other-place", command
+    shutil.copytree(t.state, live / "elsewhere", symlinks=True)
+    e = error("--root", "/elsewhere", "remove", "extra")
+    assert e["code"] == "other-place" and "they work only at /var/lib/spam" in e["message"], e
+    shutil.rmtree(live / "elsewhere")
+
+
 def refusals(w):
     """Unsafe roots and roots that reach the live system change nothing."""
     good = Target("good")
@@ -476,6 +520,7 @@ def main():
     other_commands(w)
     completion(w)
     lock_and_configuration(w)
+    repair(w)
     refusals(w)
     counts = interrupted(w)
     first_boot(w)

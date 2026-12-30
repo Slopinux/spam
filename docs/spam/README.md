@@ -759,8 +759,8 @@ statuses. Two things differ:
   line (an archive, `--key`, `--ca`, the list for `import`) and a repository in a local directory
   are read from the running system.
 
-**Commands:** `install`, `import`, `list`, `verify`, `check`, `lock --dry-run`, `update`, and `repo
-add`, `remove`, `list` and `update`. Every other command refuses the option (exit 2). `--system` is
+**Commands:** `install`, `import`, `list`, `verify`, `check`, `history`, `rollback`, `lock --dry-run`,
+`update`, and `repo add`, `remove`, `list` and `update`. Every other command refuses the option (exit 2). `--system` is
 implied and may be given; `--profile NAME` works as usual; `--user`, `--root` and `install --build`
 are refused. JSON objects have the field `sysroot`, and the last line of an install names the root.
 
@@ -779,6 +779,25 @@ written:
   under another name (a bind mount);
 - a DIR whose `var`, `var/lib`, `var/lib/spam`, or `store`, `profiles`, `repositories` or `cache`
   in it, is the running system's own.
+
+#### Repair a system that does not start (spam-007)
+
+If a change of its packages is the reason, start another Slopinux on that computer, for example the
+Live ISO, and go back to the state before that change. Here `/dev/vda2` is the root filesystem:
+
+```sh
+mkdir /mnt
+mount -t ext4 /dev/vda2 /mnt
+spam --sysroot /mnt history          # the states, newest first
+spam --sysroot /mnt rollback         # to the state before the current one, or give an ID from history
+spam --sysroot /mnt check
+umount /mnt
+```
+
+Do not use `--root /mnt/var/lib/spam` for this. With `--root`, SPAM writes links to the place where
+the directory is now, and in the system on that disk they would lead nowhere. SPAM compares this
+with the links that are there: every change and `check` are refused with the code `other-place` if
+they lead to another state directory. `list` and other queries still work.
 
 ### Build sandbox (Stage 8 #11 part 1, D-112)
 
