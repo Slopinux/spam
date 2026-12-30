@@ -13,8 +13,10 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 from runpy import run_path
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -44,8 +46,9 @@ def become_root():
     return None
 
 
-def spam(*args, status=0, inside=None, program="spam", env=None):
-    """spam ARGS in the root directory `inside` (the live system)."""
+def spam(*args, status=0, inside=None, program="spam", env=None, file_size=None):
+    """spam ARGS in the root directory `inside` (the live system). With `file_size` a
+    file cannot be longer, so a write fails in the middle as on a full disk."""
     global commands
     commands += 1
     where = inside or live
@@ -53,6 +56,9 @@ def spam(*args, status=0, inside=None, program="spam", env=None):
     def enter():
         os.chroot(where)
         os.chdir("/")
+        if file_size is not None:
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (file_size, file_size))
     r = subprocess.run([f"/bin/{program}", *map(str, args)], executable=f"/bin/{program}", preexec_fn=enter,
                        env=dict(ENV, **(env or {})), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     assert status is None or r.returncode == status, (args, r)
@@ -397,6 +403,50 @@ def repair(w):
     shutil.rmtree(live / "elsewhere")
 
 
+def full_disk(w):
+    """#15: a failed write leaves no file of its own, and what an older spam left of one goes."""
+    t = Target()
+    t.become_live()
+    shutil.copytree(live / "repo", t.path / "repo", symlinks=True)
+    here = {"inside": t.path}
+    add = ["repo", "add", "core", shown(w.repo), "--root-sha256", w.digest]
+    directory = t.state / "repositories"
+    for size in (0, 100, 400):
+        assert error(*add, file_size=size, **here)["code"] == "io", size
+        assert list(directory.iterdir()) == [], (size, list(directory.iterdir()))
+        assert value("check", **here)["removed"] == [] and value("doctor", **here)["ok"]
+    w.add(**here)
+    named, = directory.glob("s-*.json")
+    left = directory / f"s-{'0' * 32}.json"
+
+    def leave():
+        left.write_bytes(b"")
+        left.chmod(0o600)
+    leave()
+    problem, = json.loads(spam("doctor", "--json", status=1, **here).stdout)["problems"]
+    assert problem["code"] == "interrupted" and left.name in problem["message"] and problem["fix"], problem
+    assert value("doctor", "--fix", "--yes", **here)["problems"][0]["fixed"] and not left.exists()
+    leave()
+    assert value("check", **here)["removed"] == [f"repositories/{left.name}"] and not left.exists()
+    leave()
+    value("update", **here)
+    assert not left.exists() and sorted(p.name for p in directory.iterdir())[0] == "list.json"
+    # Any other mode, and a file that the list names, is not such a leftover.
+    leave()
+    left.chmod(0o640)
+    e = error("check", **here)
+    assert e["code"] == "modified" and "unexpected owner, mode or type" in e["message"], e
+    answer = json.loads(spam("doctor", "--fix", "--yes", "--json", status=1, **here).stdout)["problems"][0]
+    assert left.exists() and "spam does not change" not in answer["remedy"], answer
+    value("install", "extra", **here)  # which is why doctor must not say that
+    left.unlink()
+    named, = directory.glob("s-*.json")
+    named.chmod(0o600)
+    assert error("check", **here)["code"] == "invalid" and named.exists()
+    named.chmod(0o644)
+    assert value("check", **here)["ok"]
+
+
 def refusals(w):
     """Unsafe roots and roots that reach the live system change nothing."""
     good = Target("good")
@@ -521,6 +571,7 @@ def main():
     completion(w)
     lock_and_configuration(w)
     repair(w)
+    full_disk(w)
     refusals(w)
     counts = interrupted(w)
     first_boot(w)

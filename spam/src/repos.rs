@@ -8,7 +8,8 @@
 //! │                      written once under a new name, never modified
 //! ├── c-<32 hex>.pem     the CA certificates of an `https://` repository, a copy
 //! │                      of its `--ca` file (D-120), written once, never modified
-//! └── .tmp-<32 hex>      an interrupted write (removed by `spam check`)
+//! └── .tmp-<32 hex>      an interrupted write (removed by `spam check`); every file
+//!                        is written under such a name first
 //! ```
 //!
 //! A CA file belongs to the one list entry that names it (with its SHA-256); it
@@ -280,13 +281,19 @@ impl Repos {
         }
     }
 
+    /// Write a file under a new random name: complete, or not under that name at all.
+    fn write_named(&self, dir: &Fd, file: &str, bytes: &[u8]) -> Result<()> {
+        dir.replace(file, bytes, self.policy.file_mode(), &|| Ok(()))?;
+        dir.sync()
+    }
+
     /// Write the CA file of a new `https://` repository (exclusive create with
     /// the scope's mode, synced, no symbolic link followed) and return how the
     /// list names it. Checkpoint `repo-ca-written`.
     pub fn write_ca(&self, bytes: &[u8], hook: Hook) -> Result<repo_config::Ca> {
         let dir = self.dir()?;
         let name = fs::random_name("c-")?;
-        dir.write_new_mode(&ca_file(&name), bytes, self.policy.file_mode())?;
+        self.write_named(dir, &ca_file(&name), bytes)?;
         hook("repo-ca-written")?;
         Ok(repo_config::Ca { file: name, sha256: package::sha256(bytes) })
     }
@@ -297,7 +304,7 @@ impl Repos {
         let dir = self.dir()?;
         let name = fs::random_name("s-")?;
         let bytes = state.to_bytes();
-        dir.write_new_mode(&state_file(&name), &bytes, self.policy.file_mode())?;
+        self.write_named(dir, &state_file(&name), &bytes)?;
         hook("repo-state-written")?;
         Ok((name, package::sha256(&bytes)))
     }
@@ -346,7 +353,8 @@ impl Repos {
             let Some(stem) = name.strip_suffix(".json") else {
                 continue;
             };
-            if !repo_config::valid_state(stem) || named.contains(&name) || check_owner(dir, &name, self.policy).is_err() {
+            let ours = || check_owner(dir, &name, self.policy).is_ok() || begun(dir, &name, self.policy);
+            if !repo_config::valid_state(stem) || named.contains(&name) || !ours() {
                 continue;
             }
             dir.unlink(&name)?;
@@ -361,7 +369,8 @@ impl Repos {
     /// or retained) must load; the directory may hold only the list, `s-*.json`
     /// states, the `c-*.pem` CA files the list names, and interrupted writes:
     /// `.tmp-` files and CA files no list names (a `repo add` or `repo remove`
-    /// interrupted between the CA file and the commit), which a writer
+    /// interrupted between the CA file and the commit), and state files that an
+    /// older spam began (`begun`), which a writer
     /// (`repair`) removes (checkpoint `leftover-removed` after each). Returns
     /// the names of the interrupted writes found (removed when `repair`).
     pub fn check(&self, repair: bool, hook: Hook) -> Result<Vec<String>> {
@@ -390,6 +399,11 @@ impl Repos {
                 continue;
             }
             if let Some(stem) = name.strip_suffix(".json") {
+                if repo_config::valid_state(stem) && !self.list.states().any(|s| s == stem) && begun(dir, &name, self.policy) {
+                    remove_leftover(dir, &name, &self.path, self.policy, repair, hook)?;
+                    removed.push(format!("{}/{}", DIRECTORY, name));
+                    continue;
+                }
                 if repo_config::valid_state(stem) {
                     check_owner(dir, &name, self.policy)?;
                     continue;
@@ -517,6 +531,14 @@ pub fn remove_leftover(dir: &Fd, name: &str, shown: &str, policy: Policy, repair
 pub fn leftover(name: &str) -> bool {
     name.strip_prefix(".tmp-")
         .is_some_and(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A state file that spam 0.2.1 and older began and never finished, as on a full disk: a
+/// plain file of the scope's owner that still has the mode of a new file.
+fn begun(dir: &Fd, name: &str, policy: Policy) -> bool {
+    fs::lstat(dir, name).is_ok_and(|st| {
+        st.st_mode == ffi::S_IFREG | 0o600 && st.st_nlink == 1 && st.st_uid == policy.owner() && policy.file_mode() != 0o600
+    })
 }
 
 /// A state file must belong to the scope's owner and carry the scope's file mode.

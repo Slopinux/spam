@@ -76,7 +76,7 @@ impl Report {
     /// A finding for an error about `path` (empty when unknown): the message
     /// names the path unless the error's own text already does.
     fn error(&mut self, area: &'static str, name: &str, path: &str, e: &Error) {
-        let remedy = remedy(e);
+        let remedy = remedy(area == "profile" && !name.is_empty(), e);
         let text = cli::message(e);
         let message = if path.is_empty() || text.contains(path) {
             text
@@ -95,11 +95,14 @@ impl Report {
     }
 }
 
-const BY_HAND: &str = "spam changes nothing in this state until it is clean: restore or move away the entry named in the message by hand (spam never deletes or overwrites files it does not manage), then run spam doctor again";
+const UNCHANGED: &str = "spam does not change this profile until it is clean: ";
+const BY_HAND: &str = "restore or move away the entry named in the message by hand (spam never deletes or overwrites files it does not manage), then run spam doctor again";
 
-/// What the user can do about a problem `--fix` does not repair.
-fn remedy(e: &Error) -> Option<String> {
+/// What the user can do about a problem that `--fix` does not repair; `profile` when it
+/// is one of a profile.
+fn remedy(profile: bool, e: &Error) -> Option<String> {
     match e {
+        Error::Dirty(_) if profile => Some(format!("{UNCHANGED}{BY_HAND}")),
         Error::Dirty(_) => Some(BY_HAND.to_string()),
         Error::Busy => Some("another spam command is running: wait for it and run spam doctor again".to_string()),
         _ => None,

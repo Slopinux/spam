@@ -350,9 +350,10 @@ impl Fd {
         })
         .map(|_| ())
     }
-    /// Create a new file exclusively with exactly `mode`, sync it and its parent.
-    pub fn write_new_mode(&self, path: &str, bytes: &[u8], mode: u32) -> Result<()> {
-        let path = cstr(path)?;
+    /// Create a new file exclusively with exactly `mode`, sync it and its parent. After an
+    /// error, as on a full disk, there is no such file; after a kill there may be a part of it.
+    pub fn write_new_mode(&self, name: &str, bytes: &[u8], mode: u32) -> Result<()> {
+        let path = cstr(name)?;
         // SAFETY: parent/path valid, exclusive create prevents replacing any object.
         let fd = Fd(cvt(unsafe {
             ffi::openat(
@@ -367,17 +368,19 @@ impl Fd {
                 0o600u32,
             )
         })?);
-        write_all(fd.0, bytes).map_err(|e| Error::Io(e.0))?;
-        fd.mode(mode)?;
-        fd.sync()?;
-        fd.close()?;
+        let written = write_all(fd.0, bytes).map_err(|e| Error::Io(e.0)).and_then(|()| fd.mode(mode)).and_then(|()| fd.sync());
+        if let Err(e) = written.and_then(|()| fd.close()) {
+            // The first error is the one that counts.
+            let _ = self.unlink(name);
+            return Err(e);
+        }
         self.sync()
     }
     /// Replace `name` atomically: write a new `.tmp-` file exclusively with
     /// exactly `mode` and sync it, run `step` (a fault checkpoint), then rename
     /// it over `name`. The rename is the commit point: the caller syncs this
     /// directory afterwards and treats a failure from then on as uncertain. A
-    /// failure before the rename leaves `name` unchanged (and at most a
+    /// failure before the rename leaves `name` unchanged (and a kill at most a
     /// `.tmp-` file, which `spam check` removes).
     pub fn replace(&self, name: &str, bytes: &[u8], mode: u32, step: &dyn Fn() -> Result<()>) -> Result<()> {
         let temporary = random_name(".tmp-")?;

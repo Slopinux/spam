@@ -1708,7 +1708,8 @@ STATE/
 │   ├── s-<32 hex>.json    a trusted metadata state (TrustedState, D-091), written once
 │   │                      (single-link regular file, the scope's owner and mode);
 │   │                      deleted after a successful update once no list names it
-│   └── .tmp-<32 hex>      an interrupted write (spam check removes it)
+│   └── .tmp-<32 hex>      an interrupted write (spam check removes it); every file is
+│                          written under such a name first
 └── cache/
     └── <SHA-256>.slpkg    a verified archive, kept until spam cache clean (D-138)
 ```
@@ -1904,7 +1905,9 @@ state and cached file, and every cached archive against the SHA-256 in its name
 (`modified` on a mismatch: such a file is never installed; the next install that
 needs it deletes it and fetches it again, `check` itself deletes nothing). It removes `.tmp-` files
 of interrupted writes in `repositories/` and `cache/` (JSON `removed`, human line
-"removed interrupted writes"); a `.tmp-` entry that is not a plain file of the
+"removed interrupted writes"), and in `repositories/` a state file that spam 0.2.1 or older
+left empty or incomplete when the disk was full (`s-<32 hex>.json` with mode 0600 in the
+system scope, which the list does not name); a `.tmp-` entry that is not a plain file of the
 scope's owner is reported (`modified`) and left alone. After an error
 or a kill at any checkpoint the list and the cache are consistent and `check`
 passes (tested at every checkpoint).
