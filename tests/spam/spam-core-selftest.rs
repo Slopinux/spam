@@ -792,6 +792,85 @@ fn system(c: &mut Checks) -> Result<()> {
     system_reader(c)?;
     system_aliases(c)?;
     system_history(c)?;
+    let base = meta("slopbase", "1.0.0").replace("runtime = []", "runtime = ['essential']");
+    let mut files = tool(&hello, 0o755, 0o755);
+    files.truncate(2);
+    files[1].path = "bin/essential".into();
+    input.write_new("base.slpkg", &package::build(&base, &[], &fixture::SEED)?)?;
+    let essential = meta("essential", "1.0.0").replace("runtime = []", "runtime = ['support']");
+    input.write_new("essential.slpkg", &package::build(&essential, &files, &fixture::SEED)?)?;
+    files[1].path = "bin/support".into();
+    input.write_new("support.slpkg", &package::build(&meta("support", "1.0.0"), &files, &fixture::SEED)?)?;
+    spam_as(c, None, &["install", "/input/support.slpkg", "--key", key], 0, "install program dependency");
+    spam_as(c, None, &["install", "/input/essential.slpkg", "--key", key], 0, "install system program");
+    spam_as(c, None, &["install", "/input/base.slpkg", "--key", key], 0, "install base metapackage");
+    let bin = fs::absolute("/bin", false)?;
+    bin.link("essential", "/var/lib/spam/profiles/default/current/tree/bin/essential")?;
+    spam_as(c, None, &["remove", "slopbase", "--yes"], 1, "--yes cannot remove the system base");
+    spam_as(c, None, &["remove", "slopbase", "--root", "/var/lib/spam/", "--dry-run"], 1,
+        "an explicit state path still names the running system");
+    spam_as(c, None, &["autoremove", "--allow-remove-system"], 2,
+        "the override applies only to explicit removal");
+    for name in ["support", "essential", "slopbase"] {
+        spam_as(c, None, &["mark-dependency", name], 0, "change the install reason");
+    }
+    spam_as(c, None, &["autoremove"], 0, "collect only unrelated dependencies");
+    spam_as(c, None, &["info", "slopbase"], 0, "autoremove keeps the system base");
+    spam_as(c, None, &["remove", "slopbase", "--allow-remove-system"], 0, "deliberate base removal");
+    spam_as(c, None, &["autoremove"], 0, "keep programs even without slopbase");
+    spam_as(c, None, &["remove", "essential", "--yes"], 1, "refuse the program linked in /bin");
+    spam_as(c, None, &["info", "essential"], 0, "the running system still has the program");
+    spam_as(c, None, &["info", "support"], 0, "keep the program dependency without slopbase");
+    spam_as(c, None, &["remove", "essential", "--allow-remove-system", "--dry-run"], 0,
+        "an explicit override can be previewed");
+    bin.unlink("essential")?;
+    // This VM runs the test itself as /init. Keep its file while emulating
+    // the first-boot link on an installed disk.
+    let root = fs::absolute("/", false)?;
+    root.rename("init", &root, "test-init")?;
+    root.link("init", "/var/lib/spam/profiles/default/current/tree/bin/essential")?;
+    let refusal = spawn_with(None, "/bin/slopsh",
+        &["-c", "/bin/spam remove essential --yes 2>/input/refusal"], &ROOT_ENV, None)?;
+    c.check(refusal == status(1), "refuse the program linked only by /init");
+    let message = input.read("refusal", 4096, false)?;
+    c.check(message.windows(b"essential".len()).any(|w| w == b"essential"),
+        "the refusal names the package supplying /init");
+    spam_as(c, None, &["autoremove"], 0, "collect with only /init linked");
+    spam_as(c, None, &["info", "essential"], 0, "keep the provider of /init");
+    spam_as(c, None, &["info", "support"], 0, "keep the dependency of /init");
+    root.rename("test-init", &root, "init")?;
+    spam_as(c, None, &["remove", "essential"], 0, "an unlinked program can be removed");
+    spam_as(c, None, &["info", "support"], 0, "the unused dependency remains until autoremove");
+    spam_as(c, None, &["autoremove"], 0, "collect the former system program dependency");
+    spam_as(c, None, &["info", "support"], 1, "autoremove removed the unused dependency");
+    // Test each link alone: another root must not hide a missed lookup.
+    let libexec = root.mkdir_mode("libexec", 0o755)?;
+    files[0].path = "libexec".into();
+    files[1].path = "libexec/passwd".into();
+    input.write_new("accounts.slpkg", &package::build(&meta("accounts", "1.0.0"), &files, &fixture::SEED)?)?;
+    spam_as(c, None, &["install", "/input/accounts.slpkg", "--key", key], 0, "install libexec provider");
+    spam_as(c, None, &["mark-dependency", "accounts"], 0, "make the provider collectible");
+    for (directory, name) in [(&bin, "passwd"), (&libexec, "account-helper")] {
+        directory.link(name, "/var/lib/spam/profiles/default/current/tree/libexec/passwd")?;
+        spam_as(c, None, &["remove", "accounts", "--yes"], 1, "refuse removal of a linked libexec provider");
+        spam_as(c, None, &["autoremove"], 0, "collect with a single link to libexec/passwd");
+        spam_as(c, None, &["info", "accounts"], 0, "keep the linked libexec provider");
+        directory.unlink(name)?;
+    }
+    // Linux permits arbitrary non-NUL bytes in names and link targets.
+    let alias = c"alias-\xff";
+    let target = c"/var/lib/spam/profiles/default/current/tree/libexec/passwd";
+    // SAFETY: both directories are open and all strings are NUL-terminated.
+    unsafe {
+        fs::cvt(ffi::symlinkat(target.as_ptr(), bin.0, alias.as_ptr()))?;
+        fs::cvt(ffi::symlinkat(c"/other/\xfe".as_ptr(), libexec.0, c"other".as_ptr()))?;
+    }
+    spam_as(c, None, &["autoremove"], 0, "scan non-UTF8 aliases and unrelated targets");
+    spam_as(c, None, &["info", "accounts"], 0, "a non-UTF8 alias protects its provider");
+    // SAFETY: the name is terminated and unlinkat removes only this leaf.
+    fs::cvt(unsafe { ffi::unlinkat(bin.0, alias.as_ptr(), 0) })?;
+    spam_as(c, None, &["remove", "accounts"], 0, "remove despite an unrelated non-UTF8 target");
+    libexec.unlink("other")?;
     Ok(())
 }
 /// Stage 8 #12 part 1 (D-131) in the system scope: an ordinary user reads the

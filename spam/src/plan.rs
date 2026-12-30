@@ -9,9 +9,45 @@ use crate::{
     store::Store,
     versions::{self, Bare, Spec},
 };
-use alloc::{format, vec::Vec};
+use alloc::{collections::BTreeSet, format, vec, vec::Vec};
+use crate::{fs, scope};
+use sloplibc::ffi;
 
 impl Store {
+    // stage10 installs absolute links through the active profile. A link
+    // name need not match its target (e.g. /bin/passwd). Do not follow it.
+    fn system_roots(&self) -> Result<Vec<bool>> {
+        let mut roots = vec![false; self.db.packages.len()];
+        if self.path != scope::SYSTEM_STATE || self.target.profile != scope::DEFAULT {
+            return Ok(roots);
+        }
+        let prefix = format!("{}/current/tree/", scope::profile_path(scope::SYSTEM_STATE, scope::DEFAULT));
+        let mut targets = BTreeSet::new();
+        for path in ["/", "/bin", "/libexec"] {
+            let dir = match fs::absolute(path, false) {
+                Err(Error::Io(ffi::ENOENT)) => continue,
+                other => other?,
+            };
+            // Older first-boot images link /init straight into the profile.
+            let names = if path == "/" { vec![fs::cstr("init")?] } else { dir.raw_children(path)? };
+            for name in names {
+                let stat = match fs::lstat_raw(&dir, &name) {
+                    Err(Error::Io(ffi::ENOENT)) if path == "/" => continue,
+                    other => other?,
+                };
+                if stat.st_mode & ffi::S_IFMT == ffi::S_IFLNK {
+                    if let Some(target) = dir.readlink_raw(&name)?.strip_prefix(prefix.as_bytes()) {
+                        targets.insert(target.to_vec());
+                    }
+                }
+            }
+        }
+        for (root, p) in roots.iter_mut().zip(&self.db.packages) {
+            *root = self.db.is_default(p)
+                && (p.name == "slopbase" || p.files.iter().any(|f| targets.contains(f.path.as_bytes())));
+        }
+        Ok(roots)
+    }
     /// The new merged tree (default versions only), bounds, dependency graph and
     /// every alias tree with its bounds, all before anything is staged.
     pub(crate) fn validated(&self, db: Database) -> Result<Database> {
@@ -38,25 +74,31 @@ impl Store {
     /// claimed-name rule of `install` (D-114; issue #180): a requirement on a
     /// name a configured repository lists as a package is satisfied only by a
     /// package of that name, never by another package's `provides`.
-    pub fn plan_remove(&self, spec: &Spec) -> Result<Database> {
+    pub fn plan_remove(&self, spec: &Spec, allow_system: bool) -> Result<Database> {
         self.audit()?;
         let at = versions::find(&self.db, spec, Bare::Unique)?;
+        if !allow_system && self.system_roots()?[at] {
+            return Err(Error::Confirm(format!(
+                "{} is part of the running system; removing it may prevent boot. To remove it explicitly pass --allow-remove-system",
+                self.db.packages[at].name
+            )));
+        }
         let mut db = self.db.clone();
         let removed = db.packages.remove(at);
         db.selections = versions::reselect(&self.db.selections, &db.packages, None)?;
         self.validated_removal(db, Some(&self.metadata(&removed)?))
     }
-    /// Remove every dependency record unreachable from an explicit, protected or
-    /// pinned record, all in one generation.
+    /// Keep system roots and their dependencies even after mark-dependency.
     pub fn plan_autoremove(&self) -> Result<Database> {
         self.audit()?;
         let graph = self.graph(&self.db)?;
+        let system = self.system_roots()?;
         let roots: Vec<_> = self
             .db
             .packages
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.reason == Reason::Explicit || p.protected || self.db.is_pinned(p))
+            .filter(|(i, p)| system[*i] || p.reason == Reason::Explicit || p.protected || self.db.is_pinned(p))
             .map(|(i, _)| i)
             .collect();
         let live = graph.reachable(&roots);
