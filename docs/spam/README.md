@@ -354,7 +354,7 @@ including their dependencies. Changing the install reason does not disable this.
 the package can take its place, the refusal names it: switch to it with `spam use
 NAME@VERSION`; then the old one can be removed. SPAM names only a version that `use` accepts
 and with which every link of the running system still leads to a regular file with at least
-the same permissions. It does not run the programs. Otherwise only an explicit `remove NAME --allow-remove-system` overrides
+the same permissions, within the 40 links that Linux follows. It does not run the programs. Otherwise only an explicit `remove NAME --allow-remove-system` overrides
 this check. It can leave the machine unable to boot. Dependency and pin checks still apply.
 
 ### Versions and aliases (Stage 8 #7, D-090)

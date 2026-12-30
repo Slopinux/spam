@@ -5,6 +5,7 @@ use crate::{
     aliases,
     database::{self, Database, Reason, Record},
     fs::{Error, Result},
+    links::TREE_LINKS,
     resolver,
     store::Store,
     versions::{self, Bare, Spec},
@@ -117,7 +118,10 @@ impl Store {
     fn replacement(&self, at: usize) -> Result<Option<&str>> {
         let used = &self.db.packages[at];
         let links = self.system_links()?;
-        let leads = |tree: &database::Tree, link: &[u8]| database::resolve(tree, core::str::from_utf8(link).ok()?);
+        // Outside the tree the lookup follows three links: that of the system, `current` and the file's.
+        let leads = |tree: &database::Tree, link: &[u8]| {
+            database::resolve_within(tree, core::str::from_utf8(link).ok()?, TREE_LINKS)
+        };
         let file = |tree: &database::Tree, link: &[u8]| {
             tree.get(leads(tree, link)?.as_str()).filter(|(_, f)| f.kind == "file").map(|(_, f)| f.mode)
         };
