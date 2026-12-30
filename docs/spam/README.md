@@ -348,7 +348,7 @@ files without deleting retained store objects or old generations; `spam clean`
 (#12 part 1, D-131) removes old generations, never store objects.
 
 In the running system's default profile, `autoremove` also keeps the active
-`slopbase` and packages supplying the image's links in `/bin` and `/libexec`,
+`slopbase` and packages supplying `/init` or the image's links in `/bin` and `/libexec`,
 including their dependencies. Changing the install reason does not disable this.
 `remove` refuses those active packages even with `--yes`. Only an explicit
 `remove NAME --allow-remove-system` overrides this check. It can leave the

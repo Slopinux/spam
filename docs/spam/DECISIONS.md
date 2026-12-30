@@ -6681,7 +6681,7 @@ raised, its exit status and its class are unchanged. Host case
 
 - **Date:** 2026-12-30.
 - **Decision:** In the default profile of `/var/lib/spam`, use the active `slopbase`
-  and the owners of files named by the image's absolute links from `/bin` and
+  and the owners of files named by the image's absolute links from `/init`, `/bin` and
   `/libexec` into the current tree as roots for `autoremove`. Check the normalized
   state path so `--root /var/lib/spam` gets the same protection. Read the links
   without following them. Other profiles and staging stores stay independent.

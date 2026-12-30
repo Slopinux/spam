@@ -797,7 +797,11 @@ fn system(c: &mut Checks) -> Result<()> {
     files.truncate(2);
     files[1].path = "bin/essential".into();
     input.write_new("base.slpkg", &package::build(&base, &[], &fixture::SEED)?)?;
-    input.write_new("essential.slpkg", &package::build(&meta("essential", "1.0.0"), &files, &fixture::SEED)?)?;
+    let essential = meta("essential", "1.0.0").replace("runtime = []", "runtime = ['support']");
+    input.write_new("essential.slpkg", &package::build(&essential, &files, &fixture::SEED)?)?;
+    files[1].path = "bin/support".into();
+    input.write_new("support.slpkg", &package::build(&meta("support", "1.0.0"), &files, &fixture::SEED)?)?;
+    spam_as(c, None, &["install", "/input/support.slpkg", "--key", key], 0, "install program dependency");
     spam_as(c, None, &["install", "/input/essential.slpkg", "--key", key], 0, "install system program");
     spam_as(c, None, &["install", "/input/base.slpkg", "--key", key], 0, "install base metapackage");
     let bin = fs::absolute("/bin", false)?;
@@ -807,7 +811,7 @@ fn system(c: &mut Checks) -> Result<()> {
         "an explicit state path still names the running system");
     spam_as(c, None, &["autoremove", "--allow-remove-system"], 2,
         "the override applies only to explicit removal");
-    for name in ["essential", "slopbase"] {
+    for name in ["support", "essential", "slopbase"] {
         spam_as(c, None, &["mark-dependency", name], 0, "change the install reason");
     }
     spam_as(c, None, &["autoremove"], 0, "collect only unrelated dependencies");
@@ -816,9 +820,25 @@ fn system(c: &mut Checks) -> Result<()> {
     spam_as(c, None, &["autoremove"], 0, "keep programs even without slopbase");
     spam_as(c, None, &["remove", "essential", "--yes"], 1, "refuse the program linked in /bin");
     spam_as(c, None, &["info", "essential"], 0, "the running system still has the program");
+    spam_as(c, None, &["info", "support"], 0, "keep the program dependency without slopbase");
     spam_as(c, None, &["remove", "essential", "--allow-remove-system", "--dry-run"], 0,
         "an explicit override can be previewed");
     bin.unlink("essential")?;
+    // This VM runs the test itself as /init. Keep its file while emulating
+    // the first-boot link on an installed disk.
+    let root = fs::absolute("/", false)?;
+    root.rename("init", &root, "test-init")?;
+    root.link("init", "/var/lib/spam/profiles/default/current/tree/bin/essential")?;
+    let refusal = spawn_with(None, "/bin/slopsh",
+        &["-c", "/bin/spam remove essential --yes 2>/input/refusal"], &ROOT_ENV, None)?;
+    c.check(refusal == status(1), "refuse the program linked only by /init");
+    let message = input.read("refusal", 4096, false)?;
+    c.check(message.windows(b"essential".len()).any(|w| w == b"essential"),
+        "the refusal names the package supplying /init");
+    spam_as(c, None, &["autoremove"], 0, "collect with only /init linked");
+    spam_as(c, None, &["info", "essential"], 0, "keep the provider of /init");
+    spam_as(c, None, &["info", "support"], 0, "keep the dependency of /init");
+    root.rename("test-init", &root, "init")?;
     spam_as(c, None, &["remove", "essential"], 0, "an unlinked program can be removed");
     Ok(())
 }

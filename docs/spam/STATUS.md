@@ -13,7 +13,7 @@ Only verified facts, current state only: replace outdated text, do not add a log
 ### SPAM (`spam`)
 
 - The running system's default profile keeps `slopbase` and providers of
-  `/bin` and `/libexec` links across `autoremove`; explicit removal requires
+  `/init`, `/bin` and `/libexec` links across `autoremove`; explicit removal requires
   `--allow-remove-system` (spam-005). Tested in KVM with the system scope,
   dependency marks and a real profile link (`run-test-spam-core`, 2026-12-30).
 

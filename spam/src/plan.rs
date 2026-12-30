@@ -23,13 +23,19 @@ impl Store {
         }
         let prefix = format!("{}/current/tree/", scope::profile_path(scope::SYSTEM_STATE, scope::DEFAULT));
         let mut targets = BTreeSet::new();
-        for path in ["/bin", "/libexec"] {
+        for path in ["/", "/bin", "/libexec"] {
             let dir = match fs::absolute(path, false) {
                 Err(Error::Io(ffi::ENOENT)) => continue,
                 other => other?,
             };
-            for name in dir.children(path)? {
-                if fs::lstat(&dir, &name)?.st_mode & ffi::S_IFMT == ffi::S_IFLNK {
+            // Older first-boot images link /init straight into the profile.
+            let names = if path == "/" { vec!["init".into()] } else { dir.children(path)? };
+            for name in names {
+                let stat = match fs::lstat(&dir, &name) {
+                    Err(Error::Io(ffi::ENOENT)) if path == "/" => continue,
+                    other => other?,
+                };
+                if stat.st_mode & ffi::S_IFMT == ffi::S_IFLNK {
                     if let Some(target) = dir.readlink(&name)?.strip_prefix(&prefix) {
                         targets.insert(alloc::string::String::from(target));
                     }
