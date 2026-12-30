@@ -69,6 +69,7 @@ import, list, verify, check, lock --dry-run, update and repo add, remove, list a
 bootstrap DIR REQUEST is another spelling of --sysroot DIR install REQUEST.
 Local candidates: --with FILE.slpkg (repeatable); --with-optional enables optional dependencies.
 Dependency commands: deps NAME[@VERSION], rdeps NAME[@VERSION], graph NAME[@VERSION], autoremove.
+          remove NAME --allow-remove-system permits removal of a system package even if this breaks boot.
 Install mode: install --binary NAME[@VERSION] or install --build NAME[@VERSION] --sign-key FILE [build options].
 Build: build NAME[@VERSION]|./DIR --sign-key FILE [--ca FILE] [--output DIR] [--option NAME=VALUE]... [--no-cache]
        [--time-limit SECONDS] [--install [--profile NAME]]; package DIR [--recipe] --sign-key FILE [--output DIR].
@@ -111,6 +112,7 @@ struct Options {
     user: bool,
     system: bool,
     yes: bool,
+    allow_remove_system: bool,
     json: bool,
     dry: bool,
     verbose: bool,
@@ -153,6 +155,7 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         user: false,
         system: false,
         yes: false,
+        allow_remove_system: false,
         json: false,
         dry: false,
         verbose: false,
@@ -275,6 +278,7 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
                 "--user" => o.user = true,
                 "--system" => o.system = true,
                 "--yes" => o.yes = true,
+                "--allow-remove-system" => o.allow_remove_system = true,
                 "--forget" => o.forget = true,
                 "--fix" => o.fix = true,
                 "--explicit" => {
@@ -386,6 +390,9 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         return Err("wrong number of arguments".to_string());
     }
     let argument = o.argument.as_deref().unwrap_or("");
+    if o.allow_remove_system && o.command != "remove" {
+        return Err("--allow-remove-system requires remove".into());
+    }
     if o.fix && o.command != "doctor" {
         return Err("--fix is only valid for doctor".to_string());
     }
@@ -2058,7 +2065,7 @@ fn execute(o: &Options, hook: Hook, runner: Runner) -> Result<()> {
         let spec = spec.as_ref();
         let named = || spec.ok_or(Error::Invalid("missing package argument"));
         let planned = match o.command.as_str() {
-            "remove" => s.plan_remove(named()?)?,
+            "remove" => s.plan_remove(named()?, o.allow_remove_system)?,
             "autoremove" => s.plan_autoremove()?,
             "mark-explicit" => s.plan_reason(named()?, Some(Reason::Explicit), None)?,
             "mark-dependency" => s.plan_reason(named()?, Some(Reason::Dependency), None)?,

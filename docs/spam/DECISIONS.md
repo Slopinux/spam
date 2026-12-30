@@ -6676,3 +6676,16 @@ raised, its exit status and its class are unchanged. Host case
   nothing. `spam build` does not change: its script always has a `$DESTDIR`.
 - **Alternatives:** a new option or a new field in `package.toml`. The owners' signing tools would have to
   pass the option, and D-137 decided against a field.
+
+## spam-005 — Keep the programs of the running system (#13)
+
+- **Date:** 2026-12-30.
+- **Decision:** In the default profile of `/var/lib/spam`, use the active `slopbase`
+  and the owners of files named by the image's absolute links from `/bin` and
+  `/libexec` into the current tree as roots for `autoremove`. Check the normalized
+  state path so `--root /var/lib/spam` gets the same protection. Read the links
+  without following them. Other profiles and staging stores stay independent.
+- **Why:** `slopbase` has no files. The install reason can change, and the image
+  can still depend on the linked files after intentional removal of the metapackage.
+  `--allow-remove-system` applies to one explicit removal only. Neither `--yes`
+  nor `unprotect` authorizes it.

@@ -84,7 +84,7 @@ pub const COMMANDS: &[Command] = &[
     command("install", TARGET, &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from"], Nothing),
     // `--sysroot DIR install REQUEST` (spam-002): DIR is a directory.
     command("bootstrap", &["--system", "--json", "--verbose"], &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from"], Nothing),
-    command("remove", STATE, PD, Installed),
+    command("remove", STATE, &["--profile", "--dry-run", "--allow-remove-system"], Installed),
     command("autoremove", STATE, PD, Nothing),
     command("list", TARGET, &["--profile", "--explicit", "--dependencies"], Installed),
     command("info", STATE, P, Installed),

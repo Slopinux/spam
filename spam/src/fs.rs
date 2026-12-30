@@ -29,7 +29,7 @@ pub enum Error {
     Exists(String),
     /// The caller lacks the privilege for the selected scope; spam never escalates.
     Permission(String),
-    /// A destructive operation needs an explicit `--yes`.
+    /// A destructive operation needs an explicit confirmation option.
     Confirm(String),
     /// A state directory from a development build before profiles (D-093).
     OldLayout(String),

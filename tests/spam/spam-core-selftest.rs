@@ -792,6 +792,34 @@ fn system(c: &mut Checks) -> Result<()> {
     system_reader(c)?;
     system_aliases(c)?;
     system_history(c)?;
+    let base = meta("slopbase", "1.0.0").replace("runtime = []", "runtime = ['essential']");
+    let mut files = tool(&hello, 0o755, 0o755);
+    files.truncate(2);
+    files[1].path = "bin/essential".into();
+    input.write_new("base.slpkg", &package::build(&base, &[], &fixture::SEED)?)?;
+    input.write_new("essential.slpkg", &package::build(&meta("essential", "1.0.0"), &files, &fixture::SEED)?)?;
+    spam_as(c, None, &["install", "/input/essential.slpkg", "--key", key], 0, "install system program");
+    spam_as(c, None, &["install", "/input/base.slpkg", "--key", key], 0, "install base metapackage");
+    let bin = fs::absolute("/bin", false)?;
+    bin.link("essential", "/var/lib/spam/profiles/default/current/tree/bin/essential")?;
+    spam_as(c, None, &["remove", "slopbase", "--yes"], 1, "--yes cannot remove the system base");
+    spam_as(c, None, &["remove", "slopbase", "--root", "/var/lib/spam/", "--dry-run"], 1,
+        "an explicit state path still names the running system");
+    spam_as(c, None, &["autoremove", "--allow-remove-system"], 2,
+        "the override applies only to explicit removal");
+    for name in ["essential", "slopbase"] {
+        spam_as(c, None, &["mark-dependency", name], 0, "change the install reason");
+    }
+    spam_as(c, None, &["autoremove"], 0, "collect only unrelated dependencies");
+    spam_as(c, None, &["info", "slopbase"], 0, "autoremove keeps the system base");
+    spam_as(c, None, &["remove", "slopbase", "--allow-remove-system"], 0, "deliberate base removal");
+    spam_as(c, None, &["autoremove"], 0, "keep programs even without slopbase");
+    spam_as(c, None, &["remove", "essential", "--yes"], 1, "refuse the program linked in /bin");
+    spam_as(c, None, &["info", "essential"], 0, "the running system still has the program");
+    spam_as(c, None, &["remove", "essential", "--allow-remove-system", "--dry-run"], 0,
+        "an explicit override can be previewed");
+    bin.unlink("essential")?;
+    spam_as(c, None, &["remove", "essential"], 0, "an unlinked program can be removed");
     Ok(())
 }
 /// Stage 8 #12 part 1 (D-131) in the system scope: an ordinary user reads the
