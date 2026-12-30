@@ -868,7 +868,7 @@ fn base_bin_checks(c: &mut Checks) -> Result<(), String> {
     clean_build()?;
     let owner = "not owned by root";
     let writable = "writable by group or others";
-    let link_rule = "a symbolic link whose target is not another entry of the same directory";
+    let link_rule = LINK_RULE;
     write_file("/bin/userfile", b"#\n", 0o755, USER)?;
     expect(c, &sh(marker), &base_bin_error("userfile", owner), "an entry the user owns is refused");
     remove("/bin/userfile", false);
@@ -945,6 +945,108 @@ fn base_bin_checks(c: &mut Checks) -> Result<(), String> {
         let _ = outln!("spam-sandbox-selftest: base /bin check of {}: {} us per run (TCG)", label, per);
     }
     Ok(())
+}
+
+const LINK_RULE: &str = "a symbolic link that leads neither to another entry of the same directory nor to a program of the system's packages";
+const STORE: &str = "/var/lib/spam/store";
+const PROFILE: &str = "/var/lib/spam/profiles/default";
+const DIGEST: &str = "abababababababababababababababababababababababababababababababab";
+const GENERATION: &str = "g-0123456789abcdef0123456789abcdef";
+
+/// An installed system (spam-006): /bin/slopsh and /bin/slopbox are links into the
+/// running system's default profile, and the sandbox shows those two files and nothing
+/// else of the store. Every other link is refused, and so is a file, link or directory on
+/// the way that somebody else than root could change.
+fn packaged_bin_checks(c: &mut Checks) -> Result<(), String> {
+    let marker = "echo ran > /build/x";
+    let object = format!("{STORE}/{DIGEST}");
+    let tree = format!("{PROFILE}/generations/{GENERATION}/tree");
+    for path in [&format!("{object}/root/bin"), &format!("{tree}/bin")] {
+        let mut directory = String::new();
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            directory = format!("{directory}/{part}");
+            mkdir(&directory, 0o755, 0)?;
+        }
+    }
+    symlink(&format!("generations/{GENERATION}"), &format!("{PROFILE}/current"))?;
+    let program = |name: &str| format!("{object}/root/bin/{name}");
+    let active = |name: &str| format!("{PROFILE}/current/tree/bin/{name}");
+    for name in ["slopsh", "slopbox"] {
+        c.check(spawn_root2("/bin/cp", &format!("/bin/{name}"), &program(name)) == 0, "a program is put into the store");
+        chown(&program(name), 0, 0o755)?;
+        symlink(&program(name), &format!("{tree}/bin/{name}"))?;
+        remove(&format!("/bin/{name}"), false);
+        symlink(&active(name), &format!("/bin/{name}"))?;
+    }
+    clean_build()?;
+    expect(c, &sh("cat /src/input.txt > /build/copy.txt; ls / > /build/x; ls /bin >> /build/x"), &exited(0),
+        "a /bin of links to the system's packages runs a script");
+    c.check(read_file("/home/guest/build/copy.txt").as_deref() == Some(b"input data\n"), "... with its programs");
+    let shown = String::from_utf8(read_file("/home/guest/build/x").unwrap_or_default()).unwrap_or_default();
+    let names = spam::fs::Fd(ffi::AT_FDCWD).dir("/bin").and_then(|d| d.children("/bin")).unwrap_or_default();
+    c.check(shown == format!("bin\nbuild\ndeps\ndev\nmine\nproc\nsrc\n{}\n", names.join("\n")),
+        "... that sees every name of /bin and nothing of the store");
+    expect(c, &sh("[ ! -L /bin/slopsh ] && [ -L /bin/cat ] && [ ! -e /var ]"), &exited(0),
+        "... as files, and links only between them");
+    for (args, errnos, label) in [
+        (["write", "/bin/slopbox"], [EROFS, EACCES], "a program of a package cannot be written"),
+        (["write", "/bin/planted"], [EROFS, EACCES], "nothing can be added to the /bin put together"),
+        (["unlink", "/bin/slopbox"], [EROFS, 16], "a program cannot be removed there"),
+        (["unlink", "/bin/cat"], [EROFS, EACCES], "a link cannot be removed there"),
+        (["chmod", "/bin/slopbox"], [EROFS, ffi::EPERM], "the mode of a program cannot be changed"),
+        (["chmod", "/bin"], [EROFS, ffi::EPERM], "the mode of the /bin put together cannot be changed"),
+    ] {
+        refused(c, &args, &errnos, label);
+    }
+    clean_build()?;
+
+    let missing = "a link to a program of the system's packages that is missing or is not one file of a package";
+    let changeable = "a link to a program of the system's packages that others than root could change";
+    for (target, problem, label) in [
+        (program("slopbox"), LINK_RULE, "a link straight into the store"),
+        (active("slopbox").replace("/default/", "/other/"), LINK_RULE, "a link into another profile"),
+        (active("../bin/slopbox"), LINK_RULE, "a link with a dot component"),
+        (format!("{PROFILE}/current/tree/"), LINK_RULE, "a link to the tree itself"),
+        (active("absent"), missing, "a link to a program that no package has"),
+    ] {
+        symlink(&target, "/bin/aa")?;
+        expect(c, &sh(marker), &base_bin_error("aa", problem), &format!("{label} is refused"));
+        remove("/bin/aa", false);
+    }
+    symlink(&active("aa"), "/bin/aa")?;
+    let entry = format!("{tree}/bin/aa");
+    for (target, label) in [("/home/guest/mine/mine.txt", "a file outside the store"), ("slopbox", "another entry of the tree"),
+                            (&*format!("{STORE}/{DIGEST}/root/bin/slopbox"), "a file with another path in the package")] {
+        symlink(target, &entry)?;
+        expect(c, &sh(marker), &base_bin_error("aa", missing), &format!("a tree entry that leads to {label} is refused"));
+        remove(&entry, false);
+    }
+    symlink(&program("aa"), &entry)?;
+    symlink("slopbox", &program("aa"))?;
+    expect(c, &sh(marker), &base_bin_error("aa", missing), "a link in the place of a package's file is refused");
+    remove(&program("aa"), false);
+    write_file(&program("aa"), b"#\n", 0o755, USER)?;
+    expect(c, &sh(marker), &base_bin_error("aa", changeable), "a package's file that the user owns is refused");
+    chown(&program("aa"), 0, 0o775)?;
+    expect(c, &sh(marker), &base_bin_error("aa", changeable), "a package's file that a group may write is refused");
+    chown(&program("aa"), 0, 0o755)?;
+    for directory in [&object[..], STORE, "/var/lib/spam", &tree, PROFILE, "/var/lib"] {
+        for (owner, mode) in [(USER, 0o755), (0, 0o775), (0, 0o1777)] {
+            chown(directory, owner, mode)?;
+            expect(c, &sh(marker), &base_bin_error("aa", changeable),
+                &format!("{directory} of uid {owner} with mode {mode:o} is refused"));
+        }
+        chown(directory, 0, 0o755)?;
+    }
+    c.check(!exists("/home/guest/build/x"), "no refused run started the script");
+    expect(c, &sh(marker), &exited(0), "the same /bin passes when all of it is root's alone");
+    remove("/bin/aa", false);
+    for name in ["slopsh", "slopbox"] {
+        remove(&format!("/bin/{name}"), false);
+        let bytes = read_file(&program(name)).ok_or("read a program")?;
+        write_file(&format!("/bin/{name}"), &bytes, 0o755, 0)?;
+    }
+    clean_build()
 }
 
 /// The owner's answer A (D-112): the script runs as the fixed build ID, not as the caller.
@@ -1395,6 +1497,7 @@ fn checks(c: &mut Checks) -> Result<(), String> {
     drain_checks(c, victim);
     build_id_checks(c)?;
     base_bin_checks(c)?;
+    packaged_bin_checks(c)?;
 
     // Refusals and injected setup failures: the script (which would create a marker)
     // never runs.

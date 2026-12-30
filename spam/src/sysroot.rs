@@ -72,11 +72,7 @@ fn running() -> Result<(Vec<Identity>, Vec<Identity>)> {
 pub fn open_state(sysroot: &str, create: bool) -> Result<Option<Fd>> {
     let (own, above) = running()?;
     let identity = |fd: &Fd| fd.stat().map(|st| (st.st_dev, st.st_ino));
-    let slash = c"/";
-    // SAFETY: fixed root path, read-only directory flags.
-    let mut fd = Fd(fs::cvt(unsafe {
-        ffi::openat(ffi::AT_FDCWD, slash.as_ptr(), ffi::O_DIRECTORY | ffi::O_CLOEXEC | ffi::O_NOFOLLOW)
-    })?);
+    let mut fd = fs::slash()?;
     let mut shown = alloc::string::String::new();
     for component in sysroot.split('/').filter(|s| !s.is_empty()) {
         shown = format!("{}/{}", shown, component);

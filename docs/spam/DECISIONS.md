@@ -6691,3 +6691,18 @@ raised, its exit status and its class are unchanged. Host case
   can still depend on the linked files after intentional removal of the metapackage.
   `--allow-remove-system` applies to one explicit removal only. Neither `--yes`
   nor `unprotect` authorizes it.
+
+## spam-006 — A build sees the programs of an installed system
+
+- **Date:** 2026-12-30 · **Status:** implemented (#12).
+- **Problem:** D-112 refuses a `/bin` with links that lead out of it. On an installed system (D-284)
+  all programs of `/bin` are such links, into SPAM's own store. So no package could be built there.
+- **What D-112 protects:** only root decides which programs a build runs. That stays the rule. The
+  store is root's too, so a link that ends there keeps it, if nobody else can change anything on the way.
+- **Decision:** accept a link of exactly the form that an installed system has, into the default
+  profile of `/var/lib/spam`, and check the whole way. Every other link is refused as before. The
+  exact rule is in README.md.
+- **What the script sees:** the files of `/bin` under their names, each mounted alone. Mounting the
+  store would be simpler, but then a build could use a package that its recipe does not declare.
+- **Not accepted:** another profile, a link straight into the store, and a program that is itself a
+  link in its package. An installed system has none of these.

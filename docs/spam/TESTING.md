@@ -448,6 +448,13 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   the real image's (43 entries), under TCG. Mutants: the caller's IDs mapped instead
   of 7000 (the 8 build-ID checks), the `/bin` check removed (all 14), any symbolic
   link target accepted (the three link checks and "no refused run"): all caught.
+- Programs of packages in `/bin` (spam-006): the suite puts slopsh and slopbox into a store
+  as an installed system has them. A script runs, sees the names of `/bin` and nothing of the
+  store, and can change neither a program nor a link. Refused: every other link, an entry of
+  the tree that leads elsewhere, and a file or directory on the way that the user, a group or
+  everybody could change. `run-test-spam-build` does it with real packages: root installs one
+  with the shell and slopbox, `/bin` gets links to it, and the user's build gives the same
+  bytes as before.
 - Not testable as an ordinary user in QEMU, so covered otherwise: a security module
   refusing the ID-map writes (no AppArmor/SELinux in the images; the mapping is a
   table check in the host suite); the caller dying in the short window between the

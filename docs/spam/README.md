@@ -862,19 +862,28 @@ nothing.
 
 **The base system's `/bin` (`Spec::base_bin`, error `BaseBin { entry, problem }`).**
 The caller names which input is the base system's `/bin`. It is bound read-only as it
-is, but the run is refused unless the directory and every entry in it are owned by
+is, or put together from packages (below), but the run is refused unless the directory and every entry in it are owned by
 root and not writable by group or others (owner's answer, D-112). Checked by `run`
 before anything is created, with the caller's real IDs, through the opened directory,
 without following symbolic links: a regular file must be root's without group/other
 write (set-ID bits are allowed; a hard link counts as its inode); a symbolic link must
 be root's and point to the bare name of another entry of the same directory (no "/",
-".", ".."; dangling and absolute links are refused); a subdirectory, device, FIFO or
-socket is refused. At most 4,096 entries, UTF-8 names. The error names the first
+".", "..") or to a program of the system's packages; dangling and other links are
+refused; a subdirectory, device, FIFO or socket is refused. At most 4,096 entries, UTF-8 names. The error names the first
 offending entry in byte order ("." for the directory itself). The sandbox then binds
 only the directory with the checked device and inode (step `base-bin`, ESTALE
 otherwise). Cost: about 0.5 ms per run for a `/bin` like the real image's (43
 entries) under TCG emulation. `sandbox::check_base_bin(path)` runs the same rule on its
 own.
+
+On an installed system (spam-006) `/bin/NAME` is a link to
+`/var/lib/spam/profiles/default/current/tree/PATH`. Such a link is accepted when the entry
+there is SPAM's link to `/var/lib/spam/store/DIGEST/root/PATH` and that is a regular file. The
+file, both links and every directory on the way must be root's and not writable by group or
+others, and no other link is followed. The sandbox then makes its own `/bin` with the same
+names: each file is mounted alone and read-only, links between entries stay links, and
+nothing else of the store is there. Every file must still have the checked device and inode
+(step `base-bin`).
 
 **Setup order** (`sandbox.rs` parent side, `sandbox_child.rs` child side; each step has
 the stable name shown, used in `Error::Setup { step, errno }`):

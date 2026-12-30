@@ -548,6 +548,14 @@ impl Fd {
         result.and_then(|v| closed.map(|_| v))
     }
 }
+/// The root directory.
+pub fn slash() -> Result<Fd> {
+    // SAFETY: fixed root path, read-only directory flags.
+    cvt(unsafe {
+        ffi::openat(ffi::AT_FDCWD, c"/".as_ptr(), ffi::O_DIRECTORY | ffi::O_CLOEXEC | ffi::O_NOFOLLOW)
+    })
+    .map(Fd)
+}
 /// Open an absolute directory path component by component. Root-owned sticky
 /// ancestors such as /tmp are allowed; every opened child is checked separately.
 pub fn absolute(path: &str, create: bool) -> Result<Fd> {
@@ -566,15 +574,7 @@ pub fn absolute_with(path: &str, create: bool, policy: Policy, public: bool) -> 
     if !path.starts_with('/') || path.len() > 4095 {
         return Err(Error::Invalid("state path must be absolute"));
     }
-    let root = cstr("/")?;
-    // SAFETY: fixed root path, read-only directory flags.
-    let mut fd = Fd(cvt(unsafe {
-        ffi::openat(
-            ffi::AT_FDCWD,
-            root.as_ptr(),
-            ffi::O_DIRECTORY | ffi::O_CLOEXEC | ffi::O_NOFOLLOW,
-        )
-    })?);
+    let mut fd = slash()?;
     for component in path.split('/').filter(|s| !s.is_empty()) {
         fd = self::component(&fd, component, create.then_some(policy), public)?;
     }
