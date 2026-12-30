@@ -855,17 +855,17 @@ fn system(c: &mut Checks) -> Result<()> {
         directory.unlink(name)?;
     }
     // Linux permits arbitrary non-NUL bytes in names and link targets.
-    let alias = b"alias-\xff\0";
-    let target = b"/var/lib/spam/profiles/default/current/tree/libexec/passwd\0";
+    let alias = c"alias-\xff";
+    let target = c"/var/lib/spam/profiles/default/current/tree/libexec/passwd";
     // SAFETY: both directories are open and all strings are NUL-terminated.
     unsafe {
-        fs::cvt(ffi::symlinkat(target.as_ptr().cast(), bin.0, alias.as_ptr().cast()))?;
-        fs::cvt(ffi::symlinkat(b"/other/\xfe\0".as_ptr().cast(), libexec.0, b"other\0".as_ptr().cast()))?;
+        fs::cvt(ffi::symlinkat(target.as_ptr(), bin.0, alias.as_ptr()))?;
+        fs::cvt(ffi::symlinkat(c"/other/\xfe".as_ptr(), libexec.0, c"other".as_ptr()))?;
     }
     spam_as(c, None, &["autoremove"], 0, "scan non-UTF8 aliases and unrelated targets");
     spam_as(c, None, &["info", "accounts"], 0, "a non-UTF8 alias protects its provider");
     // SAFETY: the name is terminated and unlinkat removes only this leaf.
-    fs::cvt(unsafe { ffi::unlinkat(bin.0, alias.as_ptr().cast(), 0) })?;
+    fs::cvt(unsafe { ffi::unlinkat(bin.0, alias.as_ptr(), 0) })?;
     spam_as(c, None, &["remove", "accounts"], 0, "remove despite an unrelated non-UTF8 target");
     libexec.unlink("other")?;
     Ok(())
