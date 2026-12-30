@@ -5,23 +5,70 @@ use crate::{
     aliases,
     database::{self, Database, Reason, Record},
     fs::{Error, Result},
-    links::TREE_LINKS,
+    links::{KERNEL_LINK_LIMIT, TREE_LINKS},
     resolver,
     store::Store,
     versions::{self, Bare, Spec},
 };
-use alloc::{collections::BTreeSet, format, vec, vec::Vec};
+use alloc::{collections::BTreeSet, ffi::CString, format, vec, vec::Vec};
 use crate::{fs, scope};
 use sloplibc::ffi;
+
+/// Follows an absolute path as Linux does until what is left of it is below `prefix`. Returns
+/// that rest and the number of links before it; None if the path leads elsewhere or nowhere.
+fn into_tree(root: &fs::Fd, path: Vec<u8>, prefix: &[u8]) -> Result<Option<(Vec<u8>, usize)>> {
+    // `done` has no links any more. It is empty for the root, else it starts with a slash.
+    let (mut done, mut left, mut links) = (Vec::new(), path, 0);
+    loop {
+        let start = left.iter().position(|b| *b != b'/').unwrap_or(left.len());
+        left.drain(..start);
+        let whole = [&done[..], b"/", &left].concat();
+        if let Some(rest) = whole.strip_prefix(prefix) {
+            return Ok(Some((rest.to_vec(), links)));
+        }
+        let end = left.iter().position(|b| *b == b'/').unwrap_or(left.len());
+        let name: Vec<u8> = left.drain(..end).collect();
+        match name.as_slice() {
+            b"" => return Ok(None),
+            b"." => continue,
+            b".." => {
+                done.truncate(done.iter().rposition(|b| *b == b'/').unwrap_or(0));
+                continue;
+            }
+            _ => {}
+        }
+        let next = [&done[..], b"/", &name].concat();
+        let place = CString::new(&next[1..]).map_err(|_| Error::Invalid("NUL in path"))?;
+        let stat = match fs::lstat_raw(root, &place) {
+            Err(Error::Io(ffi::ENOENT | fs::ENOTDIR | fs::ENAMETOOLONG)) => return Ok(None),
+            other => other?,
+        };
+        if stat.st_mode & ffi::S_IFMT != ffi::S_IFLNK {
+            done = next;
+            continue;
+        }
+        links += 1;
+        if links > KERNEL_LINK_LIMIT {
+            return Ok(None);
+        }
+        let target = root.readlink_raw(&place)?;
+        if target.starts_with(b"/") {
+            done.clear();
+        }
+        left = [target, left].concat(); // the rest is empty or starts with a slash
+    }
+}
 
 impl Store {
     fn is_system(&self) -> bool {
         self.path == scope::SYSTEM_STATE && self.target.profile == scope::DEFAULT
     }
-    /// The paths of the active tree that the running system has links to. stage10
-    /// installs absolute links through the active profile. A link name need not match
-    /// its target (e.g. /bin/passwd). Do not follow it.
-    fn system_links(&self) -> Result<BTreeSet<Vec<u8>>> {
+    /// The paths of the active tree that links of the running system lead to, each with the
+    /// number of links on the way into the tree. stage10 installs absolute links through the
+    /// active profile (one link) and relative ones to these, such as /bin/ls -> slopbox (two).
+    /// A link name need not match its target (e.g. /bin/passwd).
+    fn system_links(&self) -> Result<BTreeSet<(Vec<u8>, usize)>> {
+        let root = fs::slash()?;
         let prefix = format!("{}/current/tree/", scope::profile_path(scope::SYSTEM_STATE, scope::DEFAULT));
         let mut targets = BTreeSet::new();
         for path in ["/", "/bin", "/libexec"] {
@@ -37,9 +84,8 @@ impl Store {
                     other => other?,
                 };
                 if stat.st_mode & ffi::S_IFMT == ffi::S_IFLNK {
-                    if let Some(target) = dir.readlink_raw(&name)?.strip_prefix(prefix.as_bytes()) {
-                        targets.insert(target.to_vec());
-                    }
+                    let link = [path.trim_end_matches('/').as_bytes(), b"/", name.to_bytes()].concat();
+                    targets.extend(into_tree(&root, link, prefix.as_bytes())?);
                 }
             }
         }
@@ -50,7 +96,8 @@ impl Store {
         if !self.is_system() {
             return Ok(roots);
         }
-        let targets = self.system_links()?;
+        let links = self.system_links()?;
+        let targets: BTreeSet<&[u8]> = links.iter().map(|(target, _)| target.as_slice()).collect();
         for (root, p) in roots.iter_mut().zip(&self.db.packages) {
             *root = self.db.is_default(p)
                 && (p.name == "slopbase" || p.files.iter().any(|f| targets.contains(f.path.as_bytes())));
@@ -118,11 +165,11 @@ impl Store {
     fn replacement(&self, at: usize) -> Result<Option<&str>> {
         let used = &self.db.packages[at];
         let links = self.system_links()?;
-        // Outside the tree the lookup follows three links: that of the system, `current` and the file's.
-        let leads = |tree: &database::Tree, link: &[u8]| {
-            database::resolve_within(tree, core::str::from_utf8(link).ok()?, TREE_LINKS)
+        // TREE_LINKS is what one link into the tree leaves. More of them leave less.
+        let leads = |tree: &database::Tree, (target, before): &(Vec<u8>, usize)| {
+            database::resolve_within(tree, core::str::from_utf8(target).ok()?, (TREE_LINKS + 1).checked_sub(*before)?)
         };
-        let file = |tree: &database::Tree, link: &[u8]| {
+        let file = |tree: &database::Tree, link: &(Vec<u8>, usize)| {
             tree.get(leads(tree, link)?.as_str()).filter(|(_, f)| f.kind == "file").map(|(_, f)| f.mode)
         };
         let old = self.db.owners()?;

@@ -17,7 +17,7 @@ Only verified facts, current state only: replace outdated text, do not add a log
   `--allow-remove-system` (spam-005). Tested in KVM with the system scope,
   dependency marks, isolated links to `libexec/passwd` from `/bin` and
   `/libexec`, and non-UTF-8 aliases and targets (`run-test-spam-core`,
-  293 checks, 2026-12-30). `autoremove` also removed a dependency after
+  304 checks, 2026-12-30). `autoremove` also removed a dependency after
   its last system consumer was removed. The byte fixtures pass `clippy-spam-core-selftest`.
 
 - **State:** SYSTEM-TESTED (local subset; #7 and #8 by targeted local suites, full CI pending)
