@@ -840,6 +840,9 @@ fn system(c: &mut Checks) -> Result<()> {
     spam_as(c, None, &["info", "support"], 0, "keep the dependency of /init");
     root.rename("test-init", &root, "init")?;
     spam_as(c, None, &["remove", "essential"], 0, "an unlinked program can be removed");
+    spam_as(c, None, &["info", "support"], 0, "the unused dependency remains until autoremove");
+    spam_as(c, None, &["autoremove"], 0, "collect the former system program dependency");
+    spam_as(c, None, &["info", "support"], 1, "autoremove removed the unused dependency");
     // Test each link alone: another root must not hide a missed lookup.
     let libexec = root.mkdir_mode("libexec", 0o755)?;
     files[0].path = "libexec".into();
