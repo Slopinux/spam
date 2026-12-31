@@ -38,7 +38,7 @@ version-refusal-test: version-test
 CHECK_TARGETS += .WAIT spam-http-run .WAIT spam-https-run .WAIT
 
 # The programs of other components that the test images hold and the suites run: those of the
-# SDK's test image, and slophello, which is built from the copy of its source. They are not
+# SDK's test image, and slophello, which is built from the source of its release. They are not
 # in RELEASE_PROGRAMS.
 IMAGE_PROGRAMS := slopsh slopbox slopnet
 $(BUILD)/sdk-image/.done: sdk/image/base.cpio sdk/mkcpio.py
@@ -51,6 +51,17 @@ $(IMAGE_PROGRAMS:%=$(BUILD)/.audit-%): $(BUILD)/.audit-%: $(BUILD)/sdk-image/.do
 	@mkdir -p $(BIN)
 	@install -m 755 $(BUILD)/sdk-image/root/bin/$* $(BIN)/$*
 	@touch $@
+
+# slophello.sums has the SHA-256 of the source. Git ignores the copy.
+SLOPHELLO_RELEASE := https://raw.githubusercontent.com/Slopinux/slophello/v1.0.2
+slophello/slophello.c: slophello.sums
+	@set -eu; read -r sum file <$<; url=$(SLOPHELLO_RELEASE)/$$file; mkdir -p $(@D); $(GET)
+
+.PHONY: slophello-copy-test
+CHECK_TARGETS += slophello-copy-test
+slophello-copy-test: slophello/slophello.c
+	@sha256sum --check --strict --quiet slophello.sums
+	@echo "slophello-copy-test: PASS"
 
 $(SLOPHELLO_AUDIT): slophello/slophello.c $(SLOPLIBC_START) $(SLOPLIBC_LIB)
 	@mkdir -p $(OBJ)/slophello $(BIN)
