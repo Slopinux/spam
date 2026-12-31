@@ -2150,3 +2150,13 @@ and then the pinned `spam` package.
 | `run-test-stage6-packages`, `stage6-packages-test`, `locked-image-test`, the Stage 10 suites | the base packages and images |
 | `release-test`, `sdk-test`, `run-test-sdk`, `split-test` | the SDK |
 | the Rust package's suite (`rust-port/`) | that package |
+
+## The programs of the system (spam-009)
+
+- `spam-sysroot-run` (`own_programs`) makes a system with links in `/`, `/bin` and `/libexec`, and a version of a
+  package without its program. `install` from a repository and from a file, `upgrade`, `use` and `pin` are refused, also as a
+  dry run, and nothing is written. With `--allow-remove-system` they work. Another version with the program is
+  accepted. `rollback` warns with the command that goes back, and that command works. The same from outside with
+  `--sysroot`. A user's packages, another profile and `--root` are not affected.
+- `run-test-spam-core` changes the versions of a program of the running system as real root, with chains of links up to
+  the limit of Linux.

@@ -3,14 +3,14 @@
 //! then commits it with the single generation-pointer rename.
 use crate::{
     aliases,
-    database::{self, Database, Reason, Record},
+    database::{self, Database, File, Reason, Record},
     fs::{Error, Result},
     links::{KERNEL_LINK_LIMIT, TREE_LINKS},
     resolver,
     store::Store,
     versions::{self, Bare, Spec},
 };
-use alloc::{collections::BTreeSet, ffi::CString, format, vec, vec::Vec};
+use alloc::{collections::BTreeSet, ffi::CString, format, string::String, vec, vec::Vec};
 use crate::{fs, scope};
 use sloplibc::ffi;
 
@@ -59,21 +59,44 @@ fn into_tree(root: &fs::Fd, path: Vec<u8>, prefix: &[u8]) -> Result<Option<(Vec<
     }
 }
 
+/// Where a link of the system leads in a tree. TREE_LINKS is what one link into the tree leaves;
+/// more of them leave less.
+fn leads(tree: &database::Tree, (target, before): &(Vec<u8>, usize)) -> Option<String> {
+    database::resolve_within(tree, core::str::from_utf8(target).ok()?, (TREE_LINKS + 1).checked_sub(*before)?)
+}
+/// The regular file there, and whose it is.
+fn led_to<'a>(tree: &database::Tree<'a>, link: &(Vec<u8>, usize)) -> Option<(&'a Record, &'a File)> {
+    tree.get(leads(tree, link)?.as_str()).copied().filter(|(_, file)| file.kind == "file")
+}
+/// At most five of the names, and how many more there are.
+fn shortened(names: &[String]) -> String {
+    let shown = names[..names.len().min(5)].join(", ");
+    if names.len() > 5 { format!("{} and {} more", shown, names.len() - 5) } else { shown }
+}
+
 impl Store {
+    /// Whether links of a system lead to this profile: of the running one, or of the one that
+    /// `--sysroot` names.
     fn is_system(&self) -> bool {
-        self.path == scope::SYSTEM_STATE && self.target.profile == scope::DEFAULT
+        (self.path == scope::SYSTEM_STATE || self.target.sysroot.is_some()) && self.target.profile == scope::DEFAULT
+    }
+    fn system_name(&self) -> String {
+        self.target.sysroot.as_ref().map_or("the running system".into(), |place| format!("the system at {}", place))
     }
     /// The paths of the active tree that links of the running system lead to, each with the
     /// number of links on the way into the tree. stage10 installs absolute links through the
     /// active profile (one link) and relative ones to these, such as /bin/ls -> slopbox (two).
     /// A link name need not match its target (e.g. /bin/passwd).
     fn system_links(&self) -> Result<BTreeSet<(Vec<u8>, usize)>> {
-        let root = fs::slash()?;
+        let place = self.target.sysroot.as_deref().unwrap_or("");
+        let root = fs::absolute_with(if place.is_empty() { "/" } else { place }, false, fs::Policy::Shared, false)?;
         let prefix = format!("{}/current/tree/", scope::profile_path(scope::SYSTEM_STATE, scope::DEFAULT));
         let mut targets = BTreeSet::new();
         for path in ["/", "/bin", "/libexec"] {
-            let dir = match fs::absolute(path, false) {
+            let dir = match fs::absolute(&format!("{}{}", place, path), false) {
                 Err(Error::Io(ffi::ENOENT)) => continue,
+                // Another system may have its programs elsewhere. An installed Slopinux has none of these links.
+                Err(Error::Invalid(fs::SYMLINK_COMPONENT)) if !place.is_empty() => continue,
                 other => other?,
             };
             // Older first-boot images link /init straight into the profile.
@@ -103,6 +126,43 @@ impl Store {
                 && (p.name == "slopbase" || p.files.iter().any(|f| targets.contains(f.path.as_bytes())));
         }
         Ok(roots)
+    }
+    /// Refuse a change after which a program of the system is missing, or lacks some of its
+    /// permissions, unless `allow` (spam-009).
+    pub fn keep_system(&self, new: &Database, allow: bool) -> Result<()> {
+        let lost = if allow { Vec::new() } else { self.lost_programs(new)? };
+        if lost.is_empty() {
+            return Ok(());
+        }
+        Err(Error::Confirm(format!(
+            "{} needs programs that this change takes away: {}; without them it may not start again. To make the change anyway pass --allow-remove-system",
+            self.system_name(), shortened(&lost)
+        )))
+    }
+    /// The same as a warning, for `rollback`, which is also the way out of a bad change.
+    pub fn system_warning(&self, new: &Database) -> Result<Option<String>> {
+        let lost = self.lost_programs(new)?;
+        Ok((!lost.is_empty()).then(|| format!(
+            "{} needs programs that this state does not have: {}; without them it may not start again. If that is not what you want, go back with spam {}rollback {} before you restart it",
+            self.system_name(), shortened(&lost),
+            self.target.sysroot.as_ref().map_or(String::new(), |place| format!("--sysroot {} ", place)), self.db.id
+        )))
+    }
+    /// The programs that links of the system lead to now, and not with `new`.
+    fn lost_programs(&self, new: &Database) -> Result<Vec<String>> {
+        if !self.is_system() {
+            return Ok(Vec::new());
+        }
+        let (before, after) = (self.db.owners()?, new.owners()?);
+        let mut lost = BTreeSet::new();
+        for link in self.system_links()? {
+            if let Some((owner, old)) = led_to(&before, &link) {
+                if led_to(&after, &link).is_none_or(|(_, new)| old.mode & !new.mode != 0) {
+                    lost.insert(format!("{} of {}", old.path, versions::identity(&owner.name, &owner.version)));
+                }
+            }
+        }
+        Ok(lost.into_iter().collect())
     }
     /// The new merged tree (default versions only), bounds, dependency graph and
     /// every alias tree with its bounds, all before anything is staged.
@@ -165,13 +225,6 @@ impl Store {
     fn replacement(&self, at: usize) -> Result<Option<&str>> {
         let used = &self.db.packages[at];
         let links = self.system_links()?;
-        // TREE_LINKS is what one link into the tree leaves. More of them leave less.
-        let leads = |tree: &database::Tree, (target, before): &(Vec<u8>, usize)| {
-            database::resolve_within(tree, core::str::from_utf8(target).ok()?, (TREE_LINKS + 1).checked_sub(*before)?)
-        };
-        let file = |tree: &database::Tree, link: &(Vec<u8>, usize)| {
-            tree.get(leads(tree, link)?.as_str()).filter(|(_, f)| f.kind == "file").map(|(_, f)| f.mode)
-        };
         let old = self.db.owners()?;
         for (i, p) in self.db.packages.iter().enumerate().rev() {
             if p.name != used.name || p.version == used.version {
@@ -181,7 +234,7 @@ impl Store {
             let new = db.owners()?;
             // A link that leads nowhere already is no reason against a version.
             let kept = links.iter().filter(|link| leads(&old, link).is_some()).all(|link| {
-                matches!((file(&old, link), file(&new, link)), (Some(a), Some(b)) if a & !b == 0)
+                matches!((led_to(&old, link), led_to(&new, link)), (Some((_, a)), Some((_, b))) if a.mode & !b.mode == 0)
             });
             if kept && self.without(&db, at).is_ok() {
                 return Ok(Some(&p.version));

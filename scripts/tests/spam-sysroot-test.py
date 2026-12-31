@@ -167,7 +167,9 @@ class World:
         self.next = live / "repo/next"
         shutil.copytree(self.repo, self.next)
         newer = self.s.archive("hello", "2.1.0", dependency="libgreet@>=1.0.0")
-        self.publish(self.next, [*self.packages, self.two, newer], 2)
+        # For own_programs: a version of extra without the program bin/extra.
+        self.other = self.s.archive("extra", "2.0.0", path="bin/other")
+        self.publish(self.next, [*self.packages, self.two, newer, self.other], 2)
 
     def publish(self, directory, packages, version, roots=()):
         return self.s.publish(directory, "core", roots=roots, packages=[(p, f"p/{p.name}") for p in packages],
@@ -467,6 +469,86 @@ def full_disk(w):
     assert value("check", **here)["ok"]
 
 
+def own_programs(w):
+    """spam-009: what the links of a system lead to stays, whatever the packages are called. No change takes it
+    away, except with --allow-remove-system, and rollback warns. The same with --sysroot."""
+    t = Target()
+    t.become_live()
+    shutil.copytree(live / "repo", t.path / "repo", symlinks=True)
+    shutil.copytree(live / "keys", t.path / "keys")
+    here = {"inside": t.path}
+    at = ["--sysroot", t.at]
+    value("repo", "add", "core", shown(w.next), "--root-sha256", w.digest, **here)
+    for name in ("hello@2.1.0", "extra@1.0.0"):
+        value("install", name, **here)
+    tree = "/var/lib/spam/profiles/default/current/tree"
+    (t.path / "libexec").mkdir()
+    for path, program in [("init", "bin/extra"), ("libexec/greet", "lib/greet"), ("bin/hello", "bin/hello"),
+                          ("bin/gone", "bin/gone"), ("bin/directory", "bin")]:
+        (t.path / path).symlink_to(f"{tree}/{program}")
+    (t.path / "bin/again").symlink_to("hello")
+
+    def state():
+        return {k: v for k, v in snapshot(t.path).items() if k != "var/lib/spam/.lock"}
+
+    def refused(*args, text="the running system", **kw):
+        before = state()
+        for tail in ([], ["--dry-run"]):
+            e = error(*args, *tail, **({} if args[0] == "--sysroot" else here), **kw)
+            assert e["code"] == "confirm" and "--allow-remove-system" in e["message"], (args, e)
+            assert e["message"].startswith(f"{text} needs programs that this change takes away: bin/extra of extra@1.0.0; "), e
+        assert state() == before, args
+    archive = [shown(w.other), "--key", shown(w.key)]
+    wanted = t.path / "wanted"
+    wanted.write_text("# spam export 1\nextra@2.0.0\n")
+    refused("install", "extra@2.0.0")
+    refused("install", *archive)
+    refused("upgrade")
+    refused("upgrade", "extra")
+    shutil.copy(wanted, live / "wanted")
+    refused(*at, "install", *archive, text=f"the system at {t.at}")
+    # Another version of a program may take its place, and what was missing before does not count.
+    value("install", "hello@1.0.0", **here)
+    value("remove", "hello@2.1.0", **here)
+    assert value("current", "hello", **here)["version"] == "1.0.0"
+    # Deliberately, and back: the other version stays installed, and `use` and `pin` cannot switch to it.
+    assert value("install", "extra@2.0.0", "--allow-remove-system", **here)["changed"]
+    assert not os.path.lexists(t.path / tree[1:] / "bin/extra")
+    value("use", "extra@1.0.0", **here)
+    refused("use", "extra@2.0.0")
+    refused("pin", "extra@2.0.0")
+    value("use", "extra@2.0.0", "--allow-remove-system", **here)
+    value("use", "extra@1.0.0", **here)
+    # A rollback is also the way out of a bad change, so it only warns, before and after it.
+    empty = value("history", **here)[-1]["generation"]
+    for where in ([], at):
+        kw = {} if where else here
+        now = next(row["generation"] for row in value("history", **here) if row["current"])
+        name, place = (f"the system at {t.at}", f"--sysroot {t.at} ") if where else ("the running system", "")
+        for tail in (["--dry-run"], []):
+            warning = value(*where, "rollback", empty, *tail, **kw)["warning"]
+            assert warning.startswith(f"{name} needs programs that this state does not have: bin/"), warning
+            assert "bin/extra of extra@1.0.0" in warning and f"spam {place}rollback {now} before" in warning, warning
+        assert "warning" not in value(*where, "rollback", now, **kw)
+    text = spam("rollback", empty, "--dry-run", **here).stdout.decode()
+    assert "\nwarning: the running system needs programs" in text, text
+    # Not for a user's packages, another profile or a state directory of somebody's own.
+    (t.path / "home").mkdir(mode=0o700)
+    (t.path / "tmp").mkdir()
+    value("profile", "create", "work", **here)
+    for place in (["--user"], ["--root", "/tmp/state"], ["--profile", "work"]):
+        value("install", shown(w.extra), "--key", shown(w.key), *place, **here)
+        assert value("install", *archive, *place, **here)["changed"], place
+    for command in ("autoremove", "rollback", "list"):
+        assert error(command, "--allow-remove-system", status=2, **here)["code"] == "usage"
+    # Another system may have a link in the place of /bin. SPAM does not look behind it.
+    (t.path / "bin").rename(t.path / "programs")
+    (t.path / "bin").symlink_to("programs")
+    refused(*at, "install", *archive, text=f"the system at {t.at}")
+    (t.path / "init").unlink()
+    assert value(*at, "install", *archive)["changed"]
+
+
 def refusals(w):
     """Unsafe roots and roots that reach the live system change nothing."""
     good = Target("good")
@@ -592,6 +674,7 @@ def main():
     lock_and_configuration(w)
     repair(w)
     full_disk(w)
+    own_programs(w)
     refusals(w)
     counts = interrupted(w)
     first_boot(w)

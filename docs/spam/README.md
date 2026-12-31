@@ -354,8 +354,20 @@ including their dependencies. Changing the install reason does not disable this.
 the package can take its place, the refusal names it: switch to it with `spam use
 NAME@VERSION`; then the old one can be removed. SPAM names only a version that `use` accepts
 and with which every link of the running system still leads to a regular file with at least
-the same permissions, within the 40 links that Linux follows. It does not run the programs. Otherwise only an explicit `remove NAME --allow-remove-system` overrides
-this check. It can leave the machine unable to boot. Dependency and pin checks still apply.
+the same permissions, within the 40 links that Linux follows. It does not run the programs. Otherwise only an explicit
+`remove NAME --allow-remove-system` overrides this check. It can leave the machine unable to boot. Dependency
+and pin checks still apply.
+
+**The same holds for every other change** (spam-009). `install`, `import`, `upgrade`, `use`, `pin` and `build --install`
+are refused if a link of the system would lead to no program afterwards, or to one with fewer permissions. The message
+names the programs. What counts is the path, not the package: another version or another package may take
+the place of a program. A link that leads nowhere before the change does not count. `--allow-remove-system`
+makes the change anyway. With `--sysroot DIR` the links of the system in DIR count, for `install` and `import`.
+
+`rollback` does it and warns, because it is also the way out of a bad change. The warning names the programs and
+the command that goes back; `--json` has it as `warning`. `rollback --dry-run` warns too.
+
+A user's own packages, other profiles and an independent state directory (`--root DIR`) are not affected.
 
 ### Versions and aliases (Stage 8 #7, D-090)
 

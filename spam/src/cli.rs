@@ -74,7 +74,8 @@ and update. A system that does not start is repaired with --sysroot DIR rollback
 bootstrap DIR REQUEST is another spelling of --sysroot DIR install REQUEST.
 Local candidates: --with FILE.slpkg (repeatable); --with-optional enables optional dependencies.
 Dependency commands: deps NAME[@VERSION], rdeps NAME[@VERSION], graph NAME[@VERSION], autoremove.
-          remove NAME --allow-remove-system permits removal of a system package even if this breaks boot.
+          A change that takes away a program of the running system is refused, because it may not start
+          again. --allow-remove-system permits it. rollback only warns.
 Install mode: install --binary NAME[@VERSION] or install --build NAME[@VERSION] --sign-key FILE [build options].
 Build: build NAME[@VERSION]|./DIR --sign-key FILE [--ca FILE] [--output DIR] [--option NAME=VALUE]... [--no-cache]
        [--time-limit SECONDS] [--install [--profile NAME]]; package DIR [--recipe] --sign-key FILE [--output DIR].
@@ -399,8 +400,10 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         return Err("wrong number of arguments".to_string());
     }
     let argument = o.argument.as_deref().unwrap_or("");
-    if o.allow_remove_system && o.command != "remove" {
-        return Err("--allow-remove-system requires remove".into());
+    if o.allow_remove_system && !o.install_after
+        && !matches!(o.command.as_str(), "install" | "import" | "upgrade" | "use" | "pin" | "remove")
+    {
+        return Err("--allow-remove-system is for install, import, upgrade, use, pin, remove and build --install".into());
     }
     if o.fix && o.command != "doctor" {
         return Err("--fix is only valid for doctor".to_string());
@@ -1003,6 +1006,9 @@ fn upgrade(o: &Options, target: &Target, hook: Hook) -> Result<()> {
         Some(planned) => {
             let changed = planned.changed();
             let old = planned.store.as_ref().map(|s| s.db.clone()).unwrap_or_else(Database::empty);
+            if let Some(s) = &planned.store {
+                s.keep_system(&planned.db, o.allow_remove_system)?;
+            }
             let links = match (&planned.store, changed) {
                 (Some(s), true) => s.link_plan(&planned.db)?,
                 _ => None,
@@ -1117,6 +1123,9 @@ fn answer(
         .as_ref()
         .map(|s| s.db.clone())
         .unwrap_or_else(Database::empty);
+    if let Some(s) = &planned.store {
+        s.keep_system(&planned.db, o.allow_remove_system)?;
+    }
     // A foreign ~/.local/bin entry refuses the install here, before any
     // store object is staged.
     let links = if !changed {
@@ -1725,10 +1734,11 @@ fn history(o: &Options, target: &Target, hook: Hook) -> Result<()> {
             let links = if changed { s.link_plan(&planned)? } else { None };
             let plan = full_plan(&s.db, &planned, links.as_ref());
             show_plan(o, &plan)?;
+            let warning = s.system_warning(&planned)?;
             if changed && !o.dry {
                 s.publish(planned.clone(), hook)?;
             }
-            let (value, human) = transaction_answer(
+            let (mut value, mut human) = transaction_answer(
                 o,
                 if o.dry { &planned } else { &s.db },
                 target,
@@ -1736,6 +1746,10 @@ fn history(o: &Options, target: &Target, hook: Hook) -> Result<()> {
                 plan,
                 Some(format!("rollback to {}", restored)),
             );
+            if let Some(warning) = warning {
+                human = format!("{}\nwarning: {}", human, crate::display::line(&warning));
+                value = with_field(value, "warning", text(&warning));
+            }
             output(o, with_field(value, "restored", text(&restored)), &human)
         }
         _ => {
@@ -2191,6 +2205,7 @@ fn execute(o: &Options, hook: Hook, runner: Runner) -> Result<()> {
             _ => return Err(Error::Invalid("mutation")),
         };
         let changed = planned.packages != db.packages || planned.selections != db.selections;
+        s.keep_system(&planned, o.allow_remove_system)?;
         let links = if changed { s.link_plan(&planned)? } else { None };
         let plan = full_plan(&db, &planned, links.as_ref());
         show_plan(o, &plan)?;
