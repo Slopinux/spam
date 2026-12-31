@@ -13,14 +13,20 @@
 //! C library is in a package of its own, on which a newer slopcc depends (D-261): first the
 //! library that slopcc's package has now, so every program stays the same, and then the package
 //! that sloplibc's own repository prepares, whose library GCC compiled.
+//!
+//! From 0.2.0 on slopcc's package has no library and needs sloplibc (D-261). Then `without_library`
+//! runs in the place of these last parts, with sloplibc's package from the start. An older slopcc
+//! with the library is put together from the two packages, for the old recipes and the update.
 use super::*;
 
 const PACKAGES: &str = "/fixtures/packages";
 const TOOLS: [&str; 4] = ["slopcc", "slopas", "slopld", "sloparc"];
 /// The final banner of this suite, which run-test-slopcc-package requires.
 pub const SUITE: &str = "slopcc-package-selftest";
-/// What the owners require to be stage 2's, byte for byte (D-219).
+/// What the owners require to be stage 2's, byte for byte (D-219). The last two are only in a slopcc before 0.2.0.
 const REQUIRED: [&str; 6] = ["bin/slopcc", "bin/slopas", "bin/slopld", "bin/sloparc", "lib/libsloplibc.a", "lib/start.o"];
+/// The stand-in for a slopcc with the library, when the prepared one has none.
+const WITH_LIBRARY: &str = "0.1.3";
 const OUT: &str = "/home/guest/out";
 const RECIPES: &str = "/fixtures/recipes";
 /// slophello linked with the library of the prepared sloplibc package.
@@ -201,13 +207,19 @@ fn manifest(name: &str, version: &str, runtime: &str) -> String {
     format!("[package]\nname = \"{}\"\nversion = \"{}\"\ndescription = \"a test\"\nlicense = \"MIT\"\nmaintainer = \"tests\"\narchitecture = [\"x86_64\"]\n\n[dependencies]\nruntime = [{}]\nbuild = []\noptional = []\n", name, version, runtime)
 }
 
+/// A package.toml whose `build` asks for these packages.
+fn asking(metadata: &str, asks: &str) -> String {
+    let lines = metadata.lines().map(|line| if line.starts_with("build = ") { format!("build = {}", asks) } else { line.into() });
+    lines.collect::<Vec<String>>().join("\n") + "\n"
+}
+
 /// A recipe of slophello that asks for these packages and runs these commands.
 fn hello_recipe(name: &str, asks: &str, commands: &str) -> Result<String, String> {
     let recipe = format!("{}/{}", RECIPES, name);
     copy_tree(&format!("{}/slophello", RECIPES), &recipe)?;
     let toml = format!("{}/package.toml", recipe);
     let metadata = String::from_utf8(read_file(&toml).unwrap_or_default()).map_err(|_| "package.toml")?;
-    write_file(&toml, metadata.replace("[\"slopcc\"]", asks).as_bytes(), 0o644, USER)?;
+    write_file(&toml, asking(&metadata, asks).as_bytes(), 0o644, USER)?;
     let script = format!("# slopsh-version: 1\nset -eu\ncd /build/src/slophello-0.1.0\nmkdir -p \"$DESTDIR/bin\"\n{}", commands);
     write_file(&format!("{}/build.sh", recipe), script.as_bytes(), 0o644, USER)?;
     Ok(recipe)
@@ -223,13 +235,29 @@ fn built_hello(out: &str) -> Result<Vec<u8>, String> {
     }).ok_or_else(|| "no bin/slophello".into())
 }
 
+/// Whether the user has this slopcc and this sloplibc, or this slopcc alone.
+fn has(slopcc: &str, sloplibc: Option<&str>) -> bool {
+    let list = spam(Some(USER), &["list"]).out;
+    list.contains(&format!("slopcc {}", slopcc))
+        && sloplibc.map_or(!list.contains("sloplibc"), |version| list.contains(&format!("sloplibc {}", version)))
+}
+
 /// Whether the user has the new slopcc and this sloplibc, or the old slopcc alone.
 fn installed(sloplibc: Option<&str>) -> bool {
-    let list = spam(Some(USER), &["list"]).out;
-    match sloplibc {
-        Some(version) => list.contains(&format!("sloplibc {}", version)) && list.contains("slopcc 0.2.0"),
-        None => !list.contains("sloplibc") && list.contains(&format!("slopcc {}", version("slopcc"))),
-    }
+    let old = version("slopcc");
+    has(if sloplibc.is_some() { "0.2.0" } else { &old }, sloplibc)
+}
+
+/// The recipe of sloplibc cannot use a slopcc without the library, only the starting package. Without
+/// the version in `asks` SPAM would take an older slopcc, as long as the repository has it.
+fn for_the_library(c: &mut Checks, recipe: &str, asks: &str, slopcc: &str) -> Result<(), String> {
+    let toml = format!("{}/package.toml", recipe);
+    let metadata = String::from_utf8(read_file(&toml).unwrap_or_default()).map_err(|_| "package.toml")?;
+    write_file(&toml, asking(&metadata, asks).replace("name = \"slophello\"", "name = \"sloplibc\"").as_bytes(), 0o644, USER)?;
+    let r = build(c, recipe.rsplit('/').next().unwrap_or(""), &[]);
+    expect(c, &r, 1, &format!("slopcc@{} requires sloplibc, the package this recipe builds", slopcc),
+           "split: a build of sloplibc is never given a slopcc that needs it");
+    Ok(())
 }
 
 /// The files of the prepared slopcc package as two packages, as D-261 plans it: sloplibc has
@@ -278,15 +306,7 @@ fn split_library(c: &mut Checks, digest: &str) -> Result<(), String> {
     expect(c, &r, 0, &format!("build dependency: slopcc@{} from repository main at /deps/slopcc", version("slopcc")), "split: a recipe for the old layout builds with the older slopcc");
     c.check(Some(built_hello("/home/guest/before-out")?) == read_file(&format!("{}/slophello/payload/bin/slophello", PACKAGES)),
             "split: it gives the same slophello as before");
-    // The recipe of sloplibc cannot use such a slopcc, only the starting package. Without
-    // the version SPAM would take the older slopcc, as long as the repository has it.
-    let toml = format!("{}/package.toml", recipe);
-    let metadata = String::from_utf8(read_file(&toml).unwrap_or_default()).map_err(|_| "package.toml")?;
-    write_file(&toml, metadata.replace("name = \"slophello\"", "name = \"sloplibc\"")
-               .replace("[\"slopcc\"]", "[\"slopcc@>=0.2.0\"]").as_bytes(), 0o644, USER)?;
-    let r = build(c, "withcc", &[]);
-    expect(c, &r, 1, "slopcc@0.2.0 requires sloplibc, the package this recipe builds",
-           "split: a build of sloplibc is never given a slopcc that needs it");
+    for_the_library(c, &recipe, "[\"slopcc@>=0.2.0\"]", "0.2.0")?;
 
     // The user's update from the old layout, and back.
     let cc = format!("{}/profiles/default/current/tree/bin/cc", STATE);
@@ -364,6 +384,132 @@ fn real_library(c: &mut Checks, digest: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `slopcc` is the unpacked package that SPAM built, and the user has a copy of the prepared one.
+fn changed_bytes(c: &mut Checks, slopcc: &str, files: &[&str]) -> Result<(), String> {
+    // The comparison must be able to fail: one changed byte in each required file.
+    for &file in files {
+        let path = format!("{}/slopcc/payload/{}", HOME, file);
+        let mode = lstat(&path).map_or(0, |s| s.st_mode & 0o777);
+        let content = read_file(&path).unwrap_or_default();
+        let mut changed = content.clone();
+        if let Some(last) = changed.last_mut() {
+            *last ^= 1;
+        }
+        write_file(&path, &changed, mode, USER)?;
+        c.check(differences(slopcc, &format!("{}/slopcc/payload", HOME)) == [file], &format!("a changed byte in {} is found", file));
+        write_file(&path, &content, mode, USER)?;
+    }
+    Ok(())
+}
+
+/// An older slopcc that has the library itself: the tools of the prepared slopcc and all of sloplibc.
+fn older_slopcc(c: &mut Checks, digest: &str) -> Result<(), String> {
+    let own = format!("{}/older", HOME);
+    mkdir(&own, 0o700, USER)?;
+    mkdir(&format!("{}/payload", own), 0o755, USER)?;
+    write_file(&format!("{}/package.toml", own), manifest("slopcc", WITH_LIBRARY, "").as_bytes(), 0o644, USER)?;
+    for package in ["slopcc", "sloplibc"] {
+        for (path, mode, content) in tree(&format!("{}/{}/payload", PACKAGES, package)) {
+            let target = format!("{}/payload/{}", own, path);
+            if mode & ffi::S_IFMT == ffi::S_IFDIR {
+                mkdir(&target, mode & 0o777, USER)?;
+            } else {
+                write_file(&target, &content, mode & 0o777, USER)?;
+            }
+        }
+    }
+    let r = spam(Some(USER), &["package", &own, "--sign-key", KEY, "--output", "/home/guest/signed"]);
+    let archive = format!("slopcc-{}-x86_64.slpkg", WITH_LIBRARY);
+    expect(c, &r, 0, &archive, "older: a slopcc with the library is packaged");
+    publish(c, digest, &[&format!("/home/guest/signed/{}", archive)], "older: it is published");
+    expect(c, &spam(Some(USER), &["update"]), 0, "", "older: the client sees it");
+    Ok(())
+}
+
+/// The suite for a slopcc whose package has no library (D-261). Every program must be the one that
+/// the same compiler gives outside with sloplibc's prepared package.
+fn without_library(c: &mut Checks, digest: &str, starting: &str, compiler: &str) -> Result<(), String> {
+    let release = version("sloplibc");
+    let wanted = read_file(REFERENCE).unwrap_or_default();
+    c.check(!wanted.is_empty() && Some(&wanted) != read_file(&format!("{}/slophello/payload/bin/slophello", PACKAGES)).as_ref(),
+            "sloplibc's library is another one than that of stage 2");
+    let library = format!("{}/signed-sloplibc", HOME);
+    copy_tree(&format!("{}/sloplibc", PACKAGES), &library)?;
+    let r = spam(Some(USER), &["package", &library, "--sign-key", KEY, "--output", "/home/guest/signed"]);
+    expect(c, &r, 0, &format!("sloplibc-{}-x86_64.slpkg", release), "sloplibc's package is signed");
+
+    // slopcc from source with the starting package only. It must not need sloplibc for that.
+    let r = build(c, "slopcc", &[]);
+    expect(c, &r, 0, &format!("build dependency: slopcc-bootstrap@{} from repository main at /deps/slopcc-bootstrap", starting),
+           "slopcc builds from source with the starting package");
+    c.check(!r.out.contains("sloplibc@"), "the build of slopcc gets no package sloplibc");
+    for what in ["libsloplibc.a", "slopcc", "slopas", "slopld", "sloparc", "cc"] {
+        c.check(r.err.contains(&format!("built {}\n", what)), &format!("the sandbox built {}", what));
+    }
+    let archive = format!("{}/slopcc-{}-x86_64.slpkg", OUT, compiler);
+    publish(c, digest, &[&archive], "the built slopcc is published in the same repository");
+    expect(c, &spam(Some(USER), &["update"]), 0, "", "the repository's new metadata is fetched");
+    let r = build(c, "slophello", &[]);
+    expect(c, &r, 1, "requires sloplibc", "slophello cannot be built before sloplibc is in the repository");
+    expect(c, &spam(Some(USER), &["install", "slopcc", "--yes"]), 1, "requires sloplibc", "slopcc is not installed without its library");
+    publish(c, digest, &[&format!("/home/guest/signed/sloplibc-{}-x86_64.slpkg", release)], "sloplibc is published");
+    expect(c, &spam(Some(USER), &["update"]), 0, "", "the client sees sloplibc");
+
+    let r = build(c, "slophello", &["--install"]);
+    for (name, version) in [("slopcc", compiler), ("sloplibc", &*release)] {
+        expect(c, &r, 0, &format!("build dependency: {}@{} from repository main at /deps/{}", name, version, name), &format!("slophello builds with {}", name));
+    }
+    c.check(!r.out.contains("slopcc-bootstrap"), "the second build does not see the starting package");
+    let slopcc = stored(&archive);
+    let files = &REQUIRED[..4];
+    same(c, &slopcc, &format!("{}/slopcc/payload", PACKAGES), files, "slopcc");
+    c.check(built_hello(OUT)? == wanted, "slophello is the program of the same compiler and library");
+    let program = format!("{}/profiles/default/current/tree/bin/slophello", STATE);
+    let r = run(Some(USER), &program, &[]);
+    c.check(r.status == 0 && r.out == BANNER && r.err.is_empty(), "the installed slophello runs");
+    let r = run(Some(USER), &program, &["--fail"]);
+    c.check(r.status == 1 && r.out == BANNER, "the installed slophello returns its failure status");
+    let r = spam(Some(USER), &["list"]);
+    c.check(r.status == 0 && r.out.contains("slophello 0.1.0") && !r.out.contains("slopcc") && !r.out.contains("sloplibc"), "no compiler is in the profile");
+
+    // `cc` finds the library in the sandbox when only slopcc names it.
+    let recipe = hello_recipe("withcc", "[\"slopcc\"]", WITH_CC)?;
+    mkdir("/home/guest/cc-out", 0o700, USER)?;
+    let r = spam(Some(USER), &["build", &recipe, "--sign-key", KEY, "--output", "/home/guest/cc-out"]);
+    expect(c, &r, 0, &format!("build dependency: sloplibc@{} from repository main at /deps/sloplibc", release), "a recipe builds with cc");
+    c.check(built_hello("/home/guest/cc-out")? == wanted, "cc in the sandbox gives the program of the two commands");
+    for_the_library(c, &recipe, "[\"slopcc\"]", compiler)?;
+
+    installed_cc(c)?;
+    c.check(has(compiler, Some(&release)), "slopcc brings sloplibc with it");
+
+    // A recipe from before the change, and the update of a user who has the older slopcc.
+    older_slopcc(c, digest)?;
+    let before = hello_recipe("before", BEFORE_ASKS, BEFORE_PATHS)?;
+    mkdir("/home/guest/before-out", 0o700, USER)?;
+    let r = spam(Some(USER), &["build", &before, "--sign-key", KEY, "--output", "/home/guest/before-out"]);
+    expect(c, &r, 0, &format!("build dependency: slopcc@{} from repository main at /deps/slopcc", WITH_LIBRARY), "older: a recipe for the old layout builds with it");
+    c.check(built_hello("/home/guest/before-out")? == wanted, "older: it gives the same program");
+    expect(c, &spam(Some(USER), &["remove", "slopcc", "--yes"]), 0, "", "older: slopcc is removed");
+    expect(c, &spam(Some(USER), &["autoremove", "--yes"]), 0, "", "older: sloplibc goes with it");
+    expect(c, &spam(Some(USER), &["install", &format!("slopcc@{}", WITH_LIBRARY), "--yes"]), 0, "", "older: it is installed");
+    c.check(has(WITH_LIBRARY, None), "older: it is there alone");
+    expect(c, &spam(Some(USER), &["install", "sloplibc", "--yes"]), 1, "file conflict at include/", "older: sloplibc is refused beside it");
+    let cc = format!("{}/profiles/default/current/tree/bin/cc", STATE);
+    let (source, output) = (format!("{}/hello-cc/hello.c", HOME), format!("{}/hello-cc/update", HOME));
+    let one = read_file(&format!("{}/hello-cc/one", HOME)).unwrap_or_default();
+    for (command, listed) in [(["upgrade", "slopcc", "--yes"], true), (["rollback", "--json", "--yes"], false)] {
+        expect(c, &spam(Some(USER), &command), 0, "", &format!("older: {}", command[0]));
+        c.check(if listed { has(compiler, Some(&release)) } else { has(WITH_LIBRARY, None) },
+                &format!("older: {} changes both packages together", command[0]));
+        let r = run(Some(USER), &cc, &["-o", &output, &source]);
+        c.check(r.status == 0 && r.err.is_empty() && !one.is_empty() && read_file(&output).as_deref() == Some(&one[..]),
+                &format!("older: after {} cc gives the same program", command[0]));
+    }
+    expect(c, &spam(Some(USER), &["check"]), 0, "", "spam check passes");
+    changed_bytes(c, &slopcc, files)
+}
+
 pub fn checks(c: &mut Checks) -> Result<(), String> {
     let system = children("/bin");
     c.check(!system.is_empty() && TOOLS.iter().all(|t| !system.iter().any(|n| n == t)), "the base system has no compiler");
@@ -393,6 +539,9 @@ pub fn checks(c: &mut Checks) -> Result<(), String> {
     expect(c, &r, 1, "requires slopcc@", "slophello cannot be built before slopcc is in the repository");
 
     copied_tools(c)?;
+    if lstat(&format!("{}/slopcc/payload/lib", PACKAGES)).is_none() {
+        return without_library(c, &digest, &starting, &compiler);
+    }
 
     // slopcc from source, with the starting package's tools only.
     let r = build(c, "slopcc", &[]);
@@ -426,18 +575,5 @@ pub fn checks(c: &mut Checks) -> Result<(), String> {
     split_library(c, &digest)?;
     real_library(c, &digest)?;
 
-    // The comparison must be able to fail: one changed byte in each required file.
-    for file in REQUIRED {
-        let path = format!("{}/slopcc/payload/{}", HOME, file);
-        let mode = lstat(&path).map_or(0, |s| s.st_mode & 0o777);
-        let content = read_file(&path).unwrap_or_default();
-        let mut changed = content.clone();
-        if let Some(last) = changed.last_mut() {
-            *last ^= 1;
-        }
-        write_file(&path, &changed, mode, USER)?;
-        c.check(differences(&slopcc, &format!("{}/slopcc/payload", HOME)) == [file], &format!("a changed byte in {} is found", file));
-        write_file(&path, &content, mode, USER)?;
-    }
-    Ok(())
+    changed_bytes(c, &slopcc, &REQUIRED)
 }
