@@ -9,6 +9,7 @@ use crate::{
     aliases,
     database::{self, Database, File, Record, Tree},
     fs::{self, Error, Fd, Policy, Result},
+    history,
     links::{self, LinkSync},
     package::{self, VerifiedPackage},
     resolver::{self, Package},
@@ -961,19 +962,36 @@ pub fn stage_object(
     let name = fs::random_name("stage-")?;
     let dir = objects.mkdir_managed(&name, policy)?;
     hook("store-created")?;
-    p.extract_at(dir.0, "root")
-        .map_err(|e| Error::Dirty(format!("extraction: {:?}", e)))?;
+    if let Err(e) = unpack(&dir, policy, raw, p, hook) {
+        drop(dir);
+        // On a full disk every new try would otherwise leave one more part of the package there.
+        let _ = history::remove_tree(objects, &name, &format!("{}/store", state), policy, no_fault, "");
+        return Err(match e {
+            Error::Io(n) => crate::repos::error(
+                "io",
+                format!("{} cannot be unpacked: {} (errno {})", record.identity(), fs::errno_text(n), n),
+            ),
+            e => e,
+        });
+    }
+    objects.rename(&name, objects, &record.archive)?;
+    objects.sync()?;
+    hook("store-published")?;
+    Ok(())
+}
+/// The contents of a new store object, up to its rename.
+fn unpack(dir: &Fd, policy: Policy, raw: &[u8], p: &VerifiedPackage, hook: Hook) -> Result<()> {
+    p.extract_at(dir.0, "root").map_err(|e| match e {
+        crate::extract::Error::Io(n) => Error::Io(n),
+        crate::extract::Error::Destination => Error::Dirty("the new store object is not empty".to_string()),
+    })?;
     // Extraction leaves the package root 0700; a system store object must
     // be searchable by every user (its entries keep their package modes).
     dir.dir("root")?.mode(policy.dir_mode())?;
     hook("store-extracted")?;
     dir.write_new_mode("package.slpkg", raw, policy.file_mode())?;
     hook("archive-written")?;
-    dir.sync()?;
-    objects.rename(&name, objects, &record.archive)?;
-    objects.sync()?;
-    hook("store-published")?;
-    Ok(())
+    dir.sync()
 }
 fn commit_error(e: Error) -> Error {
     match e {

@@ -388,7 +388,8 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         "completion" => {
             return Err("completion must come directly after spam: spam completion WORD...".to_string())
         }
-        _ => return Err("missing or unknown command".to_string()),
+        "" => return Err("there is no command".to_string()),
+        word => return Err(format!("unknown command {}", word)),
     };
     sysroot_arguments(&mut o)?;
     if o.user && o.system {
@@ -484,7 +485,10 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
     }
     if (building || o.command == "package") && o.sign_key.is_none() {
         let command = if o.source_install { "install --build" } else { &o.command };
-        return Err(format!("{} needs --sign-key FILE (owners' decision, D-112)", command));
+        return Err(format!(
+            "{} needs --sign-key FILE: every package is signed, also one for yourself (spam key generate FILE makes a key)",
+            command
+        ));
     }
     if o.command == "build" && o.profile.is_some() && !o.install_after {
         return Err("--profile with build requires --install".to_string());
@@ -802,8 +806,15 @@ fn locked_from(path: &str) -> Result<Rule> {
         .map_err(|why| repos::error("invalid", format!("the lockfile {} of --locked-from cannot be used: {}", path, why)))?;
     Ok(Rule { lock, path: path.to_string(), given: true })
 }
+/// Which file the system refused, and why.
+fn unreadable(what: &str, path: &str, e: Error) -> Error {
+    match e {
+        Error::Io(n) => repos::error("io", format!("{} {}: {} (errno {})", what, path, fs::errno_text(n), n)),
+        e => e,
+    }
+}
 fn trusted_key(path: &str) -> Result<[u8; 32]> {
-    let raw = fs::read_external(path, 128, true)?;
+    let raw = fs::read_external(path, 128, true).map_err(|e| unreadable("the key file", path, e))?;
     if raw.len() == 32 {
         let mut key = [0; 32];
         key.copy_from_slice(&raw);
@@ -2336,7 +2347,7 @@ pub fn code(e: &Error) -> &'static str {
         Error::Io(_) => "io",
         Error::Invalid(_) => "invalid",
         Error::Dirty(_) | Error::Store(_) => "modified",
-        Error::Missing(_) => "not-found",
+        Error::Missing(_) | Error::NoPackage(_) => "not-found",
         Error::Conflict(_) => "conflict",
         Error::Dependency(_) => "dependency",
         Error::Busy => "busy",
@@ -2459,6 +2470,7 @@ pub fn message(e: &Error) -> String {
         ),
         Error::Dependency(message)
         | Error::NoState(message)
+        | Error::NoPackage(message)
         | Error::History(message)
         | Error::Ambiguous(message)
         | Error::Repo(_, message)

@@ -568,18 +568,18 @@ pub(crate) fn outside_lock(
     retry: impl FnOnce(&[Package], &alloc::collections::BTreeSet<String>) -> Result<Vec<usize>>,
     left_out: &str,
 ) -> Error {
-    if unlisted.packages.is_empty() || !matches!(e, Error::Dependency(_) | Error::Missing(_)) {
+    if unlisted.packages.is_empty() || !matches!(e, Error::Dependency(_) | Error::Missing(_) | Error::NoPackage(_)) {
         return e;
     }
     let mut all = metadata.to_vec();
     // A package may be a candidate for one root and be left out behind another.
     all.extend(unlisted.packages.iter().filter(|p| !metadata.iter().any(|m| m.same_identity(p))).cloned());
     match (retry(&all, &unlisted.claimed), e) {
-        (Ok(_), Error::Dependency(why) | Error::Missing(why)) => repos::error(
+        (Ok(_), Error::Dependency(why) | Error::Missing(why) | Error::NoPackage(why)) => repos::error(
             "locked",
             format!("{}; {}", why, left_out),
         ),
-        (Err(other @ (Error::Dependency(_) | Error::Missing(_))), _) => other,
+        (Err(other @ (Error::Dependency(_) | Error::Missing(_) | Error::NoPackage(_))), _) => other,
         (_, e) => e,
     }
 }
@@ -774,8 +774,8 @@ pub(crate) fn choose(spec: &Spec, installed: &[Candidate], supplied: &mut Vec<Ca
         None => versions::newest(&found, 0..found.len()),
     }
     .ok_or_else(|| {
-        Error::Missing(format!(
-            "{} (no installed version, --with archive or configured repository has a matching version)",
+        Error::NoPackage(format!(
+            "no package matches {}: neither an installed version nor a --with archive or a configured repository",
             spec.text()
         ))
     })?;

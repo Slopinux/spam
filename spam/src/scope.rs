@@ -117,7 +117,7 @@ impl Target {
             (Kind::User, None) => {
                 let home = home
                     .filter(|p| p.starts_with('/') && normal(p) != "/")
-                    .ok_or(Error::Invalid("set HOME or pass --root DIR"))?;
+                    .ok_or(Error::Invalid("HOME names no home directory, so there is no place for your own packages; use --system for those of the system, or --root DIR"))?;
                 let home = normal(home);
                 (
                     format!("{}/.local/share/spam", home),

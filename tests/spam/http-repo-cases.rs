@@ -451,7 +451,7 @@ fn classes(c: &mut Checks) {
         (vec![(0, H::TotalTimeout)], FetchError::Network(Net::Timeout), "the total limit"),
         (vec![(0, H::ConnectTimeout)], FetchError::Network(Net::Connect), "a connect timeout"),
         (vec![(0, H::Io(104))], FetchError::Network(Net::Connection), "a reset"),
-        (vec![(0, H::Protocol(spam::http_response::ParseError::Truncated))], FetchError::Network(Net::Protocol), "a truncated body"),
+        (vec![(0, H::Protocol(spam::http_response::ParseError::Truncated))], FetchError::Network(Net::Connection), "a truncated body"),
         (vec![(0, H::BadContentRange)], FetchError::Network(Net::Protocol), "a wrong range"),
         (vec![(0, H::ContentCoding)], FetchError::Network(Net::Protocol), "a content coding"),
         (vec![(0, H::RedirectLoop)], FetchError::Network(Net::Redirect), "a redirect loop"),

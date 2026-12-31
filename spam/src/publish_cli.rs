@@ -248,13 +248,14 @@ pub fn parse(args: &[&[u8]]) -> core::result::Result<Options, String> {
     let (first, second) = match (words.first(), words.get(1)) {
         (Some(a), Some(b)) => (a.clone(), b.clone()),
         (Some(a), None) if a == "key" => return Err("key needs generate FILE".to_string()),
-        _ => return Err("missing or unknown command".to_string()),
+        (Some(word), None) => return Err(format!("unknown command {}", word)),
+        _ => return Err("there is no command".to_string()),
     };
     o.command = command_of((first.as_bytes(), second.as_bytes())).ok_or_else(|| {
         if first == "key" {
             "key needs generate FILE".to_string()
         } else {
-            "missing or unknown command".to_string()
+            format!("unknown command {} {}", first, second)
         }
     })?;
     o.operands = words.into_iter().skip(2).collect();

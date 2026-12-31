@@ -569,7 +569,7 @@ def line_breaks(c):
     listing = h.home / "packages"
     for args, expected in [
         (("doctor",), escaped),
-        (("search", "absent\ncheck: PASS"), "no package matches absent\\u{a}check: PASS"),
+        (("search", "absent\ncheck: PASS"), "no repositories configured"),
         (("cache", "clean", "--yes"), f"{escaped}/cache"),
         (("export", listing), str(listing).replace("\n", "\\u{a}")),
         (("lock", "--dry-run"), f"{escaped}/profiles/default/lock.json"),

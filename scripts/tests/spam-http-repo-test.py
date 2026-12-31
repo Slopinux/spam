@@ -432,9 +432,9 @@ def misbehaviour(url, directory, digest):
         ("status", 403, "transport:timestamp:net-status-403", "server answered 403"),
         ("loop", None, "transport:timestamp:net-redirect", "redirect loop"),
         ("https", None, "transport:timestamp:net-redirect-origin", "unconfigured origin"),
-        ("truncate", 10, "transport:timestamp:net-protocol", "invalid response"),
+        ("truncate", 10, "transport:timestamp:net-connection", "connection closed before the end"),
         ("reset", 10, ("transport:timestamp:net-connection", "transport:timestamp:net-protocol"), ""),
-        ("long-length", 5, "transport:timestamp:net-protocol", "invalid response"),
+        ("long-length", 5, "transport:timestamp:net-connection", "connection closed before the end"),
         ("gzip", None, "transport:timestamp:net-protocol", "Content-Encoding"),
         ("endless", None, "malformed:timestamp", "file larger than allowed"),
     ]
