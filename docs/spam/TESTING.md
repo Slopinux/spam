@@ -2145,7 +2145,7 @@ and then the pinned `spam` package.
 
 | Suite | Needs |
 |---|---|
-| `run-test-slopcc-package` (`tests/spam/slopcc-package.rs`) | the packages of `slopcc`, and the source of `spam`'s library: [what to change first](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md#moving-a-component) |
+| `run-test-slopcc-package` (`tests/spam/slopcc-package.rs`; for a `slopcc` with the C library and, from 0.2.0 on, without it) | the packages of `slopcc` and `sloplibc`, and the source of `spam`'s library: [what to change first](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md#moving-a-component) |
 | `slopsh-test`, `slopsh-test-ubsan` and their `slopcc` builds (`slopsh-spam-path-test.py`) | `slopsh` |
 | `run-test-stage6-packages`, `stage6-packages-test`, `locked-image-test`, the Stage 10 suites | the base packages and images |
 | `release-test`, `sdk-test`, `run-test-sdk`, `split-test` | the SDK |
