@@ -20,7 +20,7 @@ use crate::{
     repos::{self, Loaded, Repos},
     repo_transport::RepoTransport,
     repository::{self, Selection, Transport},
-    scope::Target,
+    scope::{self, Kind, Target},
     store::{self, Hook},
     version::Version,
     versions::{self, Spec},
@@ -307,6 +307,24 @@ fn mirrors_text(entry: &Entry) -> String {
     out
 }
 
+/// That the scope has no repository. An ordinary user learns whether the system has one, because
+/// the two scopes are separate (D-093, #11).
+pub fn none_configured(target: &Target) -> String {
+    let mut line = "no repositories configured".to_string();
+    if target.kind == Kind::User && target.bin.is_some() {
+        let system = Target::new(Kind::System, None, scope::DEFAULT, None).and_then(|t| reader(&t));
+        let names: Vec<String> = system.map_or(Vec::new(), |r| r.list.entries.iter().map(|e| e.name.clone()).collect());
+        if !names.is_empty() {
+            line = format!(
+                "{} for your own packages; the system has {}: spam --system search TEXT",
+                line,
+                names.join(", ")
+            );
+        }
+    }
+    crate::display::line(&line)
+}
+
 /// `spam repo list`.
 pub fn list(target: &Target) -> Result<Answer> {
     let now = fs::now()?;
@@ -322,7 +340,7 @@ pub fn list(target: &Target) -> Result<Answer> {
         lines.push(human);
     }
     if lines.is_empty() {
-        lines.push("no repositories configured (add one with spam repo add NAME DIRECTORY --root-sha256 HEX)".to_string());
+        lines.push(format!("{} (add one with spam repo add NAME DIRECTORY --root-sha256 HEX)", none_configured(target)));
     }
     Ok((Json::Array(rows), lines.join("\n")))
 }
@@ -812,7 +830,7 @@ pub fn update(target: &Target, name: Option<&str>, hook: Hook) -> Result<(Answer
     let Some((root, _lock)) = writer(target, false)? else {
         return match name {
             Some(n) => Err(missing(n)),
-            None => Ok(((Json::Array(Vec::new()), "no repositories configured".to_string()), None)),
+            None => Ok(((Json::Array(Vec::new()), none_configured(target)), None)),
         };
     };
     hook("locked")?;
@@ -823,7 +841,7 @@ pub fn update(target: &Target, name: Option<&str>, hook: Hook) -> Result<(Answer
     if repos.list.entries.is_empty() {
         // A failed post-commit CA deletion can outlive the last repository.
         repos.remove_unnamed(hook)?;
-        return Ok(((Json::Array(Vec::new()), "no repositories configured".to_string()), None));
+        return Ok(((Json::Array(Vec::new()), none_configured(target)), None));
     }
     let now = fs::now()?;
     let mut next = repos.list.clone();
@@ -1012,7 +1030,10 @@ pub fn search(target: &Target, query: &str) -> Result<Answer> {
         }
     }
     if results.is_empty() {
-        lines.push(crate::display::line(&format!("no package matches {}", query)));
+        lines.push(match loaded.entries.is_empty() {
+            true => none_configured(target),
+            false => crate::display::line(&format!("no package matches {}", query)),
+        });
     }
     Ok((
         database::object(&[
@@ -1039,8 +1060,8 @@ fn offer<'a>(loaded: &'a Loaded, spec: &Spec) -> Result<(usize, Vec<&'a Offer>, 
     let sources = loaded.sources();
     let not_found = |gone: &[String]| {
         let removed = if gone.is_empty() { String::new() } else { format!("; {}", gone.join("; ")) };
-        Error::Missing(format!(
-            "{} (not installed, and no configured repository has a matching version{})",
+        Error::NoPackage(format!(
+            "no package matches {}: neither an installed version nor a configured repository{}",
             spec.text(),
             removed
         ))

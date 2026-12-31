@@ -169,7 +169,7 @@ try:
     # `spam help` gives the text of --help; a mistake gives its message and names spam help (#17).
     assert invoke(["help"], add_root=False).stdout == invoke(["--help"], add_root=False).stdout != b""
     mistake = invoke(["instal", "alpha"], status=2).stderr.decode().splitlines()
-    assert mistake == ["spam: missing or unknown command", "spam help lists all commands and options"], mistake
+    assert mistake == ["spam: unknown command instal", "spam help lists all commands and options"], mistake
     upgrade = package("alpha", "2.0.0")
     dependency = package("needs", dependency="missing")
     wrongarch = package("wrongarch", architecture="aarch64")
@@ -455,7 +455,10 @@ try:
         signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     current_before = os.readlink(profile / "current")
-    run("install", beta, "--key", key, status=1, setup=no_file_writes)
+    refused = json.loads(run("install", beta, "--key", key, status=1, setup=no_file_writes).stderr)["error"]
+    # Not a word about damaged files (#21), and no half of the package stays on the full disk.
+    assert refused["code"] == "io" and refused["message"].startswith("beta@1.0.0 cannot be unpacked: "), refused
+    assert not [p for p in (state / "store").iterdir() if p.name.startswith("stage-")]
     assert os.readlink(profile / "current") == current_before and value("check")["ok"]
     install(beta)
     assert value("check")["ok"]

@@ -6683,8 +6683,9 @@ raised, its exit status and its class are unchanged. Host case
 - **Decision:** In the default profile of `/var/lib/spam`, use the active `slopbase`
   and the owners of files named by the image's absolute links from `/init`, `/bin` and
   `/libexec` into the current tree as roots for `autoremove`. Check the normalized
-  state path so `--root /var/lib/spam` gets the same protection. Read the links
-  without following them. Compare external names and targets as bytes:
+  state path so `--root /var/lib/spam` gets the same protection. Follow every link on
+  the disk, at most 40 in a row, until it reaches the current tree, because `/bin/clear` can lead
+  there through `/bin/slopbox`. Compare external names and targets as bytes:
   an alias need not be UTF-8 to refer to a package file. SPAM state entries
   still require UTF-8. Other profiles and staging stores stay independent.
 - **Why:** `slopbase` has no files. The install reason can change, and the image

@@ -121,7 +121,7 @@ pub(super) fn run(c: &mut Checks) {
     );
     for home in [None, Some("/"), Some("relative"), Some(""), Some("//")] {
         c.check(
-            matches!(Target::new(Kind::User, None, "default", home), Err(Error::Invalid(m)) if m == "set HOME or pass --root DIR"),
+            matches!(Target::new(Kind::User, None, "default", home), Err(Error::Invalid(m)) if m.starts_with("HOME names no home directory")),
             "scope: user scope needs an absolute HOME",
         );
     }

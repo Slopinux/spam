@@ -145,6 +145,31 @@ def basics(s):
     return directory, digest, state, (lib1, hello1, lib2, hello2)
 
 
+def unavailable_once(s):
+    """After a failed update the reason stands there once for each repository, with the names (#22)."""
+    parts = [archive(s, name) for name in ("many-a", "many-b", "many-c")]
+    single = archive(s, "single")
+    first, first_root = repository(s, "upmany", parts)
+    second, second_root = repository(s, "upone", [single])
+    state = s.state("up-once")
+    add(s, state, "upmany", first, first_root)
+    add(s, state, "upone", second, second_root)
+    for name in ("many-a", "many-b", "many-c", "single"):
+        s.value(state, "install", name)
+    out, _ = human(s, state, "search", "absent\ncheck: PASS")
+    assert out == "no package matches absent\\u{a}check: PASS\n", out
+    for directory, label, content in ((first, "upmany", parts), (second, "upone", [single])):
+        s.publish(directory, label, packages=entries(*content), version=2, signers=([9], [4], [5]))
+    s.error(state, "update")
+    message = s.error(state, "upgrade")["message"]
+    assert message.startswith("nothing was upgraded: repository upmany is unavailable ("), message
+    assert "); it lists or may list many-a, many-b, many-c, so no later repository is used for them (run spam update); " in message, message
+    assert "; repository upone is unavailable (" in message and "list single, so no later repository is used for it (" in message, message
+    assert message.count("is unavailable") == 2, message
+    out, _ = human(s, state, "outdated")
+    assert "many-b 1.0.0 unknown: repository upmany is unavailable (run spam update)\n" in out, out
+
+
 def never_downgrade(s, directory, state, archives):
     """A repository whose newest version is older than the installed one, or
     whose newer version is only a pre-release: no change (D-134 (c))."""
@@ -781,6 +806,7 @@ def matrix(s, directory, digest):
 def test(s):
     usage(s)
     directory, digest, state, archives = basics(s)
+    unavailable_once(s)
     never_downgrade(s, directory, state, archives)
     pins_and_protection(s, directory, state, archives)
     several_versions(s)

@@ -25,6 +25,7 @@ use crate::{
     package,
     query::Answer,
     repo_config,
+    repo_metadata::Error as MetaError,
     repo_install::{self, Downloads},
     repos::{self, Loaded, Repos},
     repository::{self, Selection},
@@ -174,12 +175,7 @@ pub fn compare(db: &Database, loaded: &Loaded, lock: Option<&Lock>) -> Result<Ve
                 let e = entry(i)?;
                 row.repository = Some(e.name.clone());
                 row.status = Status::Unavailable;
-                row.message = Some(format!(
-                    "repository {} is unavailable ({}); it lists or may list {}, so no later repository is used for it (run spam update)",
-                    e.name,
-                    repo_config::describe(reason),
-                    name
-                ));
+                row.message = Some(repos::blocked_text(e, reason, &[name]));
             }
             Selection::Unsupported(i) => {
                 let e = entry(i)?;
@@ -320,9 +316,13 @@ fn row_text(row: &Row) -> String {
             row.available.as_deref().unwrap_or(""),
             row.message.as_deref().unwrap_or("")
         ),
-        Status::Unavailable | Status::Unsupported => {
-            format!("{} unknown: {}", what, row.message.as_deref().unwrap_or(""))
-        }
+        // The reason is in the line of the repository, once.
+        Status::Unavailable => format!(
+            "{} unknown: repository {} is unavailable (run spam update)",
+            what,
+            row.repository.as_deref().unwrap_or("")
+        ),
+        Status::Unsupported => format!("{} unknown: {}", what, row.message.as_deref().unwrap_or("")),
         Status::Current => match &row.message {
             Some(m) => format!("{} current: {}", what, m),
             None => format!("{} current", what),
@@ -564,16 +564,24 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
         None => {
             // Conservative (D-134 (k)): an unavailable repository that may
             // decide an installed name refuses the whole upgrade.
-            let blocked: Vec<String> = rows
-                .iter()
-                .filter(|r| r.status == Status::Unavailable)
-                .map(|r| r.message.clone().unwrap_or_default())
-                .collect();
+            let mut blocked: Vec<(usize, MetaError, Vec<&str>)> = Vec::new();
+            for row in rows.iter().filter(|r| r.status == Status::Unavailable) {
+                let i = loaded.entries.iter().position(|e| Some(&e.name) == row.repository.as_ref());
+                let i = i.ok_or(Error::Invalid("repository position"))?;
+                match blocked.iter_mut().find(|(k, ..)| *k == i) {
+                    Some((.., names)) => names.push(&row.name),
+                    None => {
+                        let reason = loaded.reason(i).ok_or(Error::Invalid("repository state"))?;
+                        blocked.push((i, reason, alloc::vec![row.name.as_str()]));
+                    }
+                }
+            }
             if !blocked.is_empty() {
-                return Err(repos::error(
-                    "unavailable",
-                    format!("nothing was upgraded: {}", blocked.join("; ")),
-                ));
+                let why: Vec<String> = blocked
+                    .iter()
+                    .map(|(i, reason, names)| repos::blocked_text(&loaded.entries[*i], *reason, names))
+                    .collect();
+                return Err(repos::error("unavailable", format!("nothing was upgraded: {}", why.join("; "))));
             }
             rows.iter().collect()
         }

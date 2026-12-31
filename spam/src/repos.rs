@@ -705,14 +705,17 @@ impl Loaded {
 /// The CLI error for selection ending at an unavailable repository (D-091
 /// decision 11): the name may be one it listed, or its names are unknown.
 pub fn blocked(entry: &Entry, reason: MetaError, name: &str) -> Error {
-    error(
-        "unavailable",
-        format!(
-            "repository {} is unavailable ({}); it lists or may list {}, so no later repository is used for it (run spam update)",
-            entry.name,
-            repo_config::describe(reason),
-            name
-        ),
+    error("unavailable", blocked_text(entry, reason, &[name]))
+}
+
+/// The same for several names, in words.
+pub fn blocked_text(entry: &Entry, reason: MetaError, names: &[&str]) -> String {
+    format!(
+        "repository {} is unavailable ({}); it lists or may list {}, so no later repository is used for {} (run spam update)",
+        entry.name,
+        repo_config::describe(reason),
+        names.join(", "),
+        if names.len() == 1 { "it" } else { "them" }
     )
 }
 

@@ -124,7 +124,7 @@ fn known(words: &[&str]) -> bool {
     match validate(words) {
         Ok(()) => true,
         Err(m) => {
-            m != "missing or unknown command"
+            !m.starts_with("unknown command ") && m != "there is no command"
                 && !GROUPS.iter().any(|g| m.starts_with(&format!("{} needs", g)))
                 && !m.starts_with("config takes no argument")
         }

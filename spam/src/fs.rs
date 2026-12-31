@@ -16,6 +16,8 @@ pub enum Error {
     Invalid(&'static str),
     Dirty(String),
     Missing(String),
+    /// Nothing that could be installed has this name or version: a whole message.
+    NoPackage(String),
     Conflict(String),
     Dependency(String),
     Busy,

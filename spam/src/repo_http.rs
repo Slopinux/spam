@@ -31,6 +31,7 @@ use crate::{
     download::{self, Content, Event, Failure, Job, Options, Outcome},
     fs::Fd,
     http::{Error as HttpError, Limits},
+    http_response::ParseError,
     repository::{FetchError, Net, Tls, Transport},
     url::Url,
 };
@@ -227,7 +228,7 @@ fn class(error: &HttpError) -> FetchError {
         HttpError::Resolve(r) if r.is_local() => FetchError::Io(local_errno(r.errno)),
         HttpError::Resolve(_) => FetchError::Network(Net::Resolve),
         HttpError::Connect(_) | HttpError::ConnectTimeout => FetchError::Network(Net::Connect),
-        HttpError::Io(_) => FetchError::Network(Net::Connection),
+        HttpError::Io(_) | HttpError::Protocol(ParseError::Truncated) => FetchError::Network(Net::Connection),
         HttpError::IdleTimeout | HttpError::TotalTimeout | HttpError::JobTimeout => FetchError::Network(Net::Timeout),
         HttpError::Status(code) => FetchError::Network(Net::Status((*code).clamp(100, 999))),
         HttpError::Protocol(_)
