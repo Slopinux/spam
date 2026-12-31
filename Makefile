@@ -15,7 +15,7 @@
 
 COMPONENT := spam
 # Copies that settings.mk makes beside build/ and sdk/. Git ignores them.
-GENERATED :=
+GENERATED := slophello
 # What spam needs from other repositories. A missing pin is refused, even if what it names
 # is still here: a new clone could not build.
 PINS := sdk.lock sloptls.lock

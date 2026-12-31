@@ -2130,7 +2130,7 @@ refused before anything is written), Clippy for every program, GCC's analyzer fo
 latter has traps and links the UBSan libraries. `spam-http-run` and `spam-https-run` run last
 and alone, as in Slopinux/slopinux. `make run-tests` boots the eight images above and `tests/spam/boot.sl`, which
 makes keys and a repository and uses the system scope as root in the SDK's test image. The images
-take `slopsh`, `slopbox` and `slopnet` from that image, `slophello` is built from a copy of its source, and the network modules come from `KERNEL` (D-254).
+take `slopsh`, `slopbox` and `slopnet` from that image, `slophello` is built from the source of its release, which `slophello.sums` pins (`slophello-copy-test`), and the network modules come from `KERNEL` (D-254).
 
 `httpfixture-test` scans the Python tests of the repository it runs in, so here it scans
 only those of `spam`.

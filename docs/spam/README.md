@@ -1304,8 +1304,8 @@ runs a script), the `recipe` cases of `spam-unit`, three `spam-fuzz` families
 (recipes, `--option` arguments, file names) and `make run-test-spam-build` (QEMU: the
 real sandbox). See TESTING.md.
 
-The recipe of `slophello`, built with `slopcc`, is in `spam/recipes/` of Slopinux/slopinux; `make
-slophello-package` completes it there, in `build/slophello-package/build/release/recipe/`. The recipe of
+The recipe of `slophello`, built with `slopcc`, is in `recipe/` of Slopinux/slophello. `make
+slophello-package` in Slopinux/slopinux completes one for its tests, in `build/slophello-package/build/release/recipe/`. The recipe of
 `slopcc` itself comes with its release (D-219, D-278). `make run-test-slopcc-package` there builds both in
 QEMU, with the suite `tests/spam/slopcc-package.rs` of this repository.
 

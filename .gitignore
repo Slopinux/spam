@@ -3,3 +3,4 @@
 *.slpkg
 __pycache__/
 /sloptls/
+/slophello/
