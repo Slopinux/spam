@@ -77,15 +77,16 @@ const fn command(words: &'static str, common: &'static [&'static str], options: 
 }
 const P: &[&str] = &["--profile"];
 const PD: &[&str] = &["--profile", "--dry-run"];
+const PDA: &[&str] = &["--profile", "--dry-run", "--allow-remove-system"];
 use Names::{Installed, Nothing, Profiles, Repositories};
 
 /// Every command of `spam`, in the order `spam completion` offers them.
 pub const COMMANDS: &[Command] = &[
     command("help", &["--json"], &[], Nothing),
-    command("install", TARGET, &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from"], Nothing),
+    command("install", TARGET, &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from", "--allow-remove-system"], Nothing),
     // `--sysroot DIR install REQUEST` (spam-002): DIR is a directory.
-    command("bootstrap", &["--system", "--json", "--verbose"], &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from"], Nothing),
-    command("remove", STATE, &["--profile", "--dry-run", "--allow-remove-system"], Installed),
+    command("bootstrap", &["--system", "--json", "--verbose"], &["--profile", "--dry-run", "--key", "--with", "--with-optional", "--locked-from", "--allow-remove-system"], Nothing),
+    command("remove", STATE, PDA, Installed),
     command("autoremove", STATE, PD, Nothing),
     command("list", TARGET, &["--profile", "--explicit", "--dependencies"], Installed),
     command("info", STATE, P, Installed),
@@ -103,8 +104,8 @@ pub const COMMANDS: &[Command] = &[
     command("graph", STATE, P, Installed),
     command("versions", STATE, P, Installed),
     command("current", STATE, P, Installed),
-    command("use", STATE, PD, Installed),
-    command("pin", STATE, PD, Installed),
+    command("use", STATE, PDA, Installed),
+    command("pin", STATE, PDA, Installed),
     command("unpin", STATE, PD, Installed),
     command("profile list", STATE, &[], Nothing),
     command("profile create", STATE, &["--dry-run"], Nothing),
@@ -123,7 +124,7 @@ pub const COMMANDS: &[Command] = &[
     command("rollback", TARGET, PD, Nothing),
     command("clean", STATE, &["--profile", "--dry-run", "--yes"], Nothing),
     command("outdated", STATE, P, Nothing),
-    command("upgrade", STATE, PD, Installed),
+    command("upgrade", STATE, PDA, Installed),
     command("lock", TARGET, PD, Nothing),
     command("unlock", STATE, PD, Nothing),
     command("export", STATE, P, Nothing),

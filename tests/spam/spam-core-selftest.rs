@@ -844,7 +844,7 @@ fn system(c: &mut Checks) -> Result<()> {
     for (version, content) in [("0.8.0", &worse), ("0.9.2", &plain), ("0.9.3", &link)] {
         let text = meta("essential", version).replace("runtime = []", "runtime = ['support']");
         input.write_new("essential-worse.slpkg", &package::build(&text, content, &fixture::SEED)?)?;
-        spam_as(c, None, &["install", "/input/essential-worse.slpkg", "--key", key], 0, "install a version that does not fit");
+        spam_as(c, None, &["install", "/input/essential-worse.slpkg", "--key", key, "--allow-remove-system"], 0, "install a version that does not fit");
         input.unlink("essential-worse.slpkg")?;
     }
     spam_as(c, None, &["use", "essential@1.0.0"], 0, "the running system uses the first version again");
@@ -878,7 +878,7 @@ fn system(c: &mut Checks) -> Result<()> {
         chain.push(package::Entry { path: alloc::format!("bin/node{}", count), ..files[1].clone() });
         let text = meta("essential", &alloc::format!("0.{}.0", count)).replace("runtime = []", "runtime = ['support']");
         input.write_new("essential-chain.slpkg", &package::build(&text, &chain, &fixture::SEED)?)?;
-        spam_as(c, None, &["install", "/input/essential-chain.slpkg", "--key", key], 0, "install a version with a chain of links");
+        spam_as(c, None, &["install", "/input/essential-chain.slpkg", "--key", key, "--allow-remove-system"], 0, "install a version with a chain of links");
         input.unlink("essential-chain.slpkg")?;
     }
     let runs = |name: &str| Ok::<bool, Error>(spawn_with(None, name, &[], &ROOT_ENV, None)? == 0);
@@ -896,7 +896,7 @@ fn system(c: &mut Checks) -> Result<()> {
         }))
     };
     bin.link("alias", "essential")?;
-    spam_as(c, None, &["use", "essential@0.38.0"], 0, "`use` takes 38 links in the tree");
+    spam_as(c, None, &["use", "essential@0.38.0", "--allow-remove-system"], 0, "`use` takes 38 links in the tree");
     spam_as(c, None, &["check"], 0, "and so does `check`");
     c.check(!runs("/bin/essential")? && !runs("/bin/alias")?, "but Linux does not follow 41 links");
     spam_as(c, None, &["use", "essential@0.37.0"], 0, "use the version with 37 links in the tree");
@@ -918,7 +918,7 @@ fn system(c: &mut Checks) -> Result<()> {
     bin.link("alias", "essential")?;
     c.check(named("1.0.0")?.is_none(), "no version is short enough for the alias now");
     // The alias is broken with 37 links already, but the direct link is not.
-    spam_as(c, None, &["use", "essential@0.37.0"], 0, "use 37 links with the alias");
+    spam_as(c, None, &["use", "essential@0.37.0", "--allow-remove-system"], 0, "use 37 links with the alias");
     c.check(named("0.37.0")?.as_deref() == Some(b"1.0.0"), "the version without a chain can take its place");
     spam_as(c, None, &["pin", "essential@0.37.0"], 0, "pin the version in use");
     c.check(named("0.37.0")?.is_none(), "no switch is named for a pinned version");

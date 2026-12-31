@@ -331,7 +331,7 @@ fn positions(c: &mut Checks) {
     c.check(offered(&["--sysroot", "/mnt", "remove"], "") == list(&[]), "completion: nothing for a refused command");
     c.check(
         offered(&["--sysroot", "/mnt", "install"], "--") == list(&[
-            "--binary", "--dry-run", "--json", "--key", "--locked-from", "--profile", "--system", "--verbose", "--with", "--with-optional",
+            "--allow-remove-system", "--binary", "--dry-run", "--json", "--key", "--locked-from", "--profile", "--system", "--verbose", "--with", "--with-optional",
         ]),
         "completion: install options for --sysroot",
     );
@@ -355,7 +355,7 @@ fn positions(c: &mut Checks) {
     c.check(offered(&["bootstrap", "/mnt"], "") == list(&[]), "completion: bootstrap REQUEST as install's");
     c.check(
         offered(&["bootstrap", "/mnt"], "--") == list(&[
-            "--binary", "--dry-run", "--json", "--key", "--locked-from", "--profile", "--system", "--verbose", "--with",
+            "--allow-remove-system", "--binary", "--dry-run", "--json", "--key", "--locked-from", "--profile", "--system", "--verbose", "--with",
             "--with-optional",
         ]),
         "completion: bootstrap options",
@@ -441,7 +441,7 @@ fn combined(c: &mut Checks) {
         "completion: cache clean options (no --profile)",
     );
     c.check(
-        offered(&["upgrade"], "--") == list(&["--dry-run", "--json", "--profile", "--root", "--system", "--user", "--verbose"]),
+        offered(&["upgrade"], "--") == list(&["--allow-remove-system", "--dry-run", "--json", "--profile", "--root", "--system", "--user", "--verbose"]),
         "completion: upgrade options",
     );
     c.check(
@@ -497,6 +497,10 @@ fn building(c: &mut Checks) {
     c.check(
         offered(&["build", "/r", "--install"], "--p") == list(&["--profile"]),
         "completion: build --install offers --profile",
+    );
+    c.check(
+        offered(&["build", "/r", "--install"], "--a") == list(&[]) && offered(&["import", "/list"], "--a") == list(&[]),
+        "completion: no --allow-remove-system where no program of the system can go away",
     );
     c.check(
         offered(&["build", "/r", "--output", "--install"], "--p") == list(&[]),

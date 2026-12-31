@@ -6691,7 +6691,7 @@ raised, its exit status and its class are unchanged. Host case
 - **Why:** `slopbase` has no files. The install reason can change, and the image
   can still depend on the linked files after intentional removal of the metapackage.
   `--allow-remove-system` applies to one explicit removal only. Neither `--yes`
-  nor `unprotect` authorizes it.
+  nor `unprotect` authorizes it. (spam-009 adds the other commands.)
 
 ## spam-006 — A build sees the programs of an installed system
 
@@ -6739,3 +6739,26 @@ raised, its exit status and its class are unchanged. Host case
   before its script runs, so it holds a shared `flock` on each build dependency.
 - **Not covered:** a build of SPAM 0.2.1 or older that runs during `clean` has no such lock and can
   lose its build dependency. The build then fails; nothing is damaged.
+
+## spam-009 — No change takes away a program of the system without a question
+
+- **Date:** 2026-12-31 · **Status:** decided by the owners on 2026-12-31 (#19): `install`, `upgrade`, `use` and `pin` refuse
+  without `--allow-remove-system`, and `rollback` only warns. Completes spam-005.
+- **Problem:** only `remove` and `autoremove` looked at the links of the running system. `upgrade`, `install`,
+  `use` and `pin` can replace a package by a version without the program, and `rollback` can go back to a
+  state that never had it. After the next start `/init` or a login could be missing.
+- **Decision:** one check at the step that all changes have in common. For every link of `/init`, `/bin` and `/libexec`
+  that leads to a regular file now, the new state must have a regular file there, with at least the
+  same permissions. Otherwise the change is refused, also as a dry run.
+- **`rollback` only warns.** It is the way out of a bad change, often for somebody in trouble. The system still runs
+  after it, and the warning has the command that goes back.
+- **`--allow-remove-system`** is the option for the other commands too. A second name for the same thing would be
+  one more to remember. `autoremove` and `rollback` do not take it, because they never need it. Nor do `import`,
+  which fills only an empty profile (D-135), and `build --install`, which refuses root (D-112).
+- **`--sysroot`:** the links of the mounted system count. A new system has none yet, so its installation is not affected.
+- **Not covered:** a program that is there but does not work. A `/bin` or `/libexec` that is itself a link: SPAM
+  does not look behind it, on the running system or with `--sysroot`, and all changes work as before; an installed
+  Slopinux has real directories there. And `profile remove`: links of an installed system lead only to `default`,
+  which cannot be removed.
+- **Alternatives:** a list of names that must stay would be wrong for another image. A refusal for `rollback` too:
+  whoever repairs a system would have to know an option first.

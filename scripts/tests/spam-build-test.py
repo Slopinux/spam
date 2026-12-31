@@ -1490,6 +1490,17 @@ def named_builds():
     check(generation(st) == before, "named: dry-run keeps source build")
     run(st, "install", "hello", "--binary")
     check((tree / "bin/hello").read_bytes() == b"binary\n", "named: replace same version with binary without recipe")
+
+    def no_binary(where, *names):
+        for name in names:
+            refused = json.loads(run(st, "install", "--binary", name, "--json", status=1).stderr)["error"]
+            check(refused["code"] == "not-found" and refused["message"] ==
+                  f"no configured repository has a package {name}; --binary does not take an installed one",
+                  f"named: --binary {name} says that an installed package does not count, {where}")
+
+    no_binary("with a repository", "hello@9")
+    run(st, "repo", "remove", "named")
+    no_binary("without a repository", "hello", "hello@9")
     run(st, "verify", "hello")
 
 

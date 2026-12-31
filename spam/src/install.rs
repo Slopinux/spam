@@ -293,7 +293,11 @@ impl Prepared {
                             }
                         }
                         sort_candidates(&mut pool);
-                        (choose(spec, existing, &mut pool)?, considered)
+                        let chosen = choose(spec, existing, &mut pool).map_err(|e| match (e, request) {
+                            (Error::NoPackage(_), Request::Binary(spec)) => no_binary(spec),
+                            (e, _) => e,
+                        })?;
+                        (chosen, considered)
                     } else {
                         (file.take().ok_or(Error::Invalid("missing build output"))?, installed.len() + 1)
                     };
@@ -334,7 +338,7 @@ impl Prepared {
                 ))
             }
             (None, None, Request::Package(spec)) => choose(spec, &installed, &mut supplied)?,
-            (None, None, Request::Binary(spec)) => return Err(Error::Missing(spec.text())),
+            (None, None, Request::Binary(spec)) => return Err(no_binary(spec)),
             (None, None, Request::File(_) | Request::Built(..)) => return Err(Error::Invalid("missing archive")),
         };
         // Reason, protection and optional selection belong to one installed
@@ -750,6 +754,13 @@ pub(crate) fn sort_candidates(list: &mut [Candidate]) {
             .then(a.record.name.cmp(&b.record.name))
             .then(a.record.archive.cmp(&b.record.archive))
     });
+}
+/// `install --binary` found nothing. An installed package may have the name, but it does not count.
+fn no_binary(spec: &Spec) -> Error {
+    Error::NoPackage(format!(
+        "no configured repository has a package {}; --binary does not take an installed one",
+        spec.text()
+    ))
 }
 /// The newest installed or supplied version matching SPEC (exact, or a partial
 /// series by the alias rules; bare NAME: newest, release preferred). An installed
