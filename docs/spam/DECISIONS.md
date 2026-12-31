@@ -6743,7 +6743,7 @@ raised, its exit status and its class are unchanged. Host case
 ## spam-009 — No change takes away a program of the system without a question
 
 - **Date:** 2026-12-31 · **Status:** proposed for the owners (#19). Completes spam-005.
-- **Problem:** only `remove` and `autoremove` looked at the links of the running system. `upgrade`, `install`, `import`,
+- **Problem:** only `remove` and `autoremove` looked at the links of the running system. `upgrade`, `install`,
   `use` and `pin` can replace a package by a version without the program, and `rollback` can go back to a
   state that never had it. After the next start `/init` or a login could be missing.
 - **Decision:** one check at the step that all changes have in common. For every link of `/init`, `/bin` and `/libexec`
@@ -6752,9 +6752,12 @@ raised, its exit status and its class are unchanged. Host case
 - **`rollback` only warns.** It is the way out of a bad change, often for somebody in trouble. The system still runs
   after it, and the warning has the command that goes back.
 - **`--allow-remove-system`** is the option for the other commands too. A second name for the same thing would be
-  one more to remember. `autoremove` and `rollback` do not take it, because they never need it.
+  one more to remember. `autoremove` and `rollback` do not take it, because they never need it. Nor do `import`,
+  which fills only an empty profile (D-135), and `build --install`, which refuses root (D-112).
 - **`--sysroot`:** the links of the mounted system count. A new system has none yet, so its installation is not affected.
-- **Not covered:** a program that is there but does not work, and `profile remove`: links of an installed system lead
-  only to `default`, which cannot be removed.
+- **Not covered:** a program that is there but does not work. A `/bin` or `/libexec` that is itself a link: SPAM
+  does not look behind it, on the running system or with `--sysroot`, and all changes work as before; an installed
+  Slopinux has real directories there. And `profile remove`: links of an installed system lead only to `default`,
+  which cannot be removed.
 - **Alternatives:** a list of names that must stay would be wrong for another image. A refusal for `rollback` too:
   whoever repairs a system would have to know an option first.

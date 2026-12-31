@@ -95,8 +95,9 @@ impl Store {
         for path in ["/", "/bin", "/libexec"] {
             let dir = match fs::absolute(&format!("{}{}", place, path), false) {
                 Err(Error::Io(ffi::ENOENT)) => continue,
-                // Another system may have its programs elsewhere. An installed Slopinux has none of these links.
-                Err(Error::Invalid(fs::SYMLINK_COMPONENT)) if !place.is_empty() => continue,
+                // Another kind of system may have its programs elsewhere, and the names there are not
+                // protected (spam-009). An installed Slopinux has none of these links.
+                Err(Error::Invalid(fs::SYMLINK_COMPONENT)) => continue,
                 other => other?,
             };
             // Older first-boot images link /init straight into the profile.

@@ -499,13 +499,10 @@ def own_programs(w):
             assert e["message"].startswith(f"{text} needs programs that this change takes away: bin/extra of extra@1.0.0; "), e
         assert state() == before, args
     archive = [shown(w.other), "--key", shown(w.key)]
-    wanted = t.path / "wanted"
-    wanted.write_text("# spam export 1\nextra@2.0.0\n")
     refused("install", "extra@2.0.0")
     refused("install", *archive)
     refused("upgrade")
     refused("upgrade", "extra")
-    shutil.copy(wanted, live / "wanted")
     refused(*at, "install", *archive, text=f"the system at {t.at}")
     # Another version of a program may take its place, and what was missing before does not count.
     value("install", "hello@1.0.0", **here)
@@ -539,14 +536,18 @@ def own_programs(w):
     for place in (["--user"], ["--root", "/tmp/state"], ["--profile", "work"]):
         value("install", shown(w.extra), "--key", shown(w.key), *place, **here)
         assert value("install", *archive, *place, **here)["changed"], place
-    for command in ("autoremove", "rollback", "list"):
-        assert error(command, "--allow-remove-system", status=2, **here)["code"] == "usage"
+    # `import` fills only an empty profile, and `build` refuses root: neither can take a program away.
+    for command in (["autoremove"], ["rollback"], ["list"], ["import", "/list"],
+                    ["build", "/recipe", "--sign-key", "/key", "--install"]):
+        assert error(*command, "--allow-remove-system", status=2, **here)["code"] == "usage", command
     # Another system may have a link in the place of /bin. SPAM does not look behind it.
     (t.path / "bin").rename(t.path / "programs")
     (t.path / "bin").symlink_to("programs")
     refused(*at, "install", *archive, text=f"the system at {t.at}")
+    refused("install", *archive)
     (t.path / "init").unlink()
-    assert value(*at, "install", *archive)["changed"]
+    assert value(*at, "install", *archive, "--dry-run")["dry_run"]
+    assert value("install", *archive, **here)["changed"]
 
 
 def refusals(w):

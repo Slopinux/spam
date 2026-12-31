@@ -128,7 +128,7 @@ pub const COMMANDS: &[Command] = &[
     command("lock", TARGET, PD, Nothing),
     command("unlock", STATE, PD, Nothing),
     command("export", STATE, P, Nothing),
-    command("import", TARGET, PDA, Nothing),
+    command("import", TARGET, PD, Nothing),
     command("config", STATE, &[], Nothing),
     command("config set", SCOPE, &[], Nothing),
     command("doctor", STATE, &["--fix", "--yes"], Nothing),

@@ -358,11 +358,17 @@ the same permissions, within the 40 links that Linux follows. It does not run th
 `remove NAME --allow-remove-system` overrides this check. It can leave the machine unable to boot. Dependency
 and pin checks still apply.
 
-**The same holds for every other change** (spam-009). `install`, `import`, `upgrade`, `use`, `pin` and `build --install`
+**The same holds for the other changes** (spam-009). `install`, `upgrade`, `use` and `pin`
 are refused if a link of the system would lead to no program afterwards, or to one with fewer permissions. The message
 names the programs. What counts is the path, not the package: another version or another package may take
 the place of a program. A link that leads nowhere before the change does not count. `--allow-remove-system`
-makes the change anyway. With `--sysroot DIR` the links of the system in DIR count, for `install` and `import`.
+makes the change anyway. With `--sysroot DIR` the links of the system in DIR count.
+
+`import` and `build --install` do not have this option, because they cannot take a program away: `import` fills
+only an empty profile, and `build` refuses root, so it never changes the system's packages.
+
+If `/bin` or `/libexec` is itself a link, the names in it are not protected, also not from `remove`. An installed
+Slopinux has real directories there.
 
 `rollback` does it and warns, because it is also the way out of a bad change. The warning names the programs and
 the command that goes back; `--json` has it as `warning`. `rollback --dry-run` warns too.

@@ -499,6 +499,10 @@ fn building(c: &mut Checks) {
         "completion: build --install offers --profile",
     );
     c.check(
+        offered(&["build", "/r", "--install"], "--a") == list(&[]) && offered(&["import", "/list"], "--a") == list(&[]),
+        "completion: no --allow-remove-system where no program of the system can go away",
+    );
+    c.check(
         offered(&["build", "/r", "--output", "--install"], "--p") == list(&[]),
         "completion: --install as --output's value does not offer --profile",
     );

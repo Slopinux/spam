@@ -406,10 +406,9 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         return Err("wrong number of arguments".to_string());
     }
     let argument = o.argument.as_deref().unwrap_or("");
-    if o.allow_remove_system && !o.install_after
-        && !matches!(o.command.as_str(), "install" | "import" | "upgrade" | "use" | "pin" | "remove")
-    {
-        return Err("--allow-remove-system is for install, import, upgrade, use, pin, remove and build --install".into());
+    // `import` fills only an empty profile and `build` refuses root, so neither can take a program away.
+    if o.allow_remove_system && !matches!(o.command.as_str(), "install" | "upgrade" | "use" | "pin" | "remove") {
+        return Err("--allow-remove-system is for install, upgrade, use, pin and remove".into());
     }
     if o.fix && o.command != "doctor" {
         return Err("--fix is only valid for doctor".to_string());
