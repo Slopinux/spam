@@ -6742,7 +6742,8 @@ raised, its exit status and its class are unchanged. Host case
 
 ## spam-009 — No change takes away a program of the system without a question
 
-- **Date:** 2026-12-31 · **Status:** proposed for the owners (#19). Completes spam-005.
+- **Date:** 2026-12-31 · **Status:** decided by both owners on 2026-12-31 for `install`, `upgrade`, `use` and `pin`: they
+  refuse without `--allow-remove-system`. That `rollback` only warns is proposed (#19). Completes spam-005.
 - **Problem:** only `remove` and `autoremove` looked at the links of the running system. `upgrade`, `install`,
   `use` and `pin` can replace a package by a version without the program, and `rollback` can go back to a
   state that never had it. After the next start `/init` or a login could be missing.
