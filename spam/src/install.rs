@@ -293,7 +293,14 @@ impl Prepared {
                             }
                         }
                         sort_candidates(&mut pool);
-                        (choose(spec, existing, &mut pool)?, considered)
+                        let chosen = choose(spec, existing, &mut pool).map_err(|e| match (e, request) {
+                            (Error::NoPackage(_), Request::Binary(spec)) => Error::NoPackage(format!(
+                                "no configured repository has a package {}; --binary does not take an installed one",
+                                spec.text()
+                            )),
+                            (e, _) => e,
+                        })?;
+                        (chosen, considered)
                     } else {
                         (file.take().ok_or(Error::Invalid("missing build output"))?, installed.len() + 1)
                     };

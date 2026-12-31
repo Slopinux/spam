@@ -337,7 +337,13 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         o.command = "install".to_string();
     }
     if o.command == "help" && o.sysroot.is_none() {
-        return Ok(o); // `spam help install`, too: there is one text
+        // `spam help install`, too: there is one text. But a word that is no command is a mistake.
+        return match o.argument.as_deref() {
+            Some(word) if !crate::completion::COMMANDS.iter().any(|c| c.words.split(' ').next() == Some(word)) => {
+                Err(format!("unknown command {}", word))
+            }
+            _ => Ok(o),
+        };
     }
     // Some(true): argument required, Some(false): none, None: optional.
     let wants = match o.command.as_str() {

@@ -168,6 +168,8 @@ try:
     collision = package("other", path="bin/alpha")
     # `spam help` gives the text of --help; a mistake gives its message and names spam help (#17).
     assert invoke(["help"], add_root=False).stdout == invoke(["--help"], add_root=False).stdout != b""
+    assert invoke(["help", "repo"], add_root=False).stdout == invoke(["--help"], add_root=False).stdout
+    assert invoke(["help", "instal"], add_root=False, status=2).stderr.startswith(b"spam: unknown command instal\n")
     mistake = invoke(["instal", "alpha"], status=2).stderr.decode().splitlines()
     assert mistake == ["spam: unknown command instal", "spam help lists all commands and options"], mistake
     upgrade = package("alpha", "2.0.0")
