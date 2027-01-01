@@ -91,3 +91,4 @@ pub mod repo_transport;
 pub mod progress;
 pub mod completion;
 pub mod config;
+pub mod channels;

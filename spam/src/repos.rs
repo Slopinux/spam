@@ -255,6 +255,36 @@ impl Repos {
     /// The message for a damaged repository: the repository, the file, why, and
     /// what to do (and what that costs).
     pub fn damaged(&self, entry: &Entry, damage: &Damage) -> String {
+        self.damaged_for(entry, damage, false)
+    }
+
+    /// Like [`Repos::damaged`], tailoring the remedy when `inherited` is true
+    /// (the repository belongs to the system scope, so only root can repair it).
+    pub fn damaged_for(&self, entry: &Entry, damage: &Damage, inherited: bool) -> String {
+        if inherited {
+            return match (&entry.ca, damage.ca) {
+                (Some(ca), true) => format!(
+                    "the stored CA certificates of system repository {} ({}/{}) cannot be used: {}; root must replace them with spam --system repo set-ca {} FILE, or remove and add it again in the system scope",
+                    entry.name,
+                    self.path,
+                    ca_file(&ca.file),
+                    damage.why,
+                    entry.name
+                ),
+                (None, true) => format!(
+                    "the stored CA certificates of system repository {} cannot be used: {}; root must replace them with spam --system repo set-ca {} FILE, or remove and add it again in the system scope",
+                    entry.name, damage.why, entry.name
+                ),
+                _ => format!(
+                    "the trusted metadata state of system repository {} ({}/{}) cannot be used: {}; root must remove and add it again in the system scope ({})",
+                    entry.name,
+                    self.path,
+                    state_file(&entry.state),
+                    damage.why,
+                    READD
+                ),
+            };
+        }
         match (&entry.ca, damage.ca) {
             (Some(ca), true) => format!(
                 "the stored CA certificates of repository {} ({}/{}) cannot be used: {}; replace them with spam repo set-ca {} FILE, or {}",
@@ -606,6 +636,7 @@ impl Claims {
 pub struct Loaded {
     pub entries: Vec<Entry>,
     pub states: Vec<core::result::Result<TrustedState, Damage>>,
+    pub inherited: Vec<bool>,
     pub now: u64,
 }
 
@@ -621,11 +652,17 @@ pub fn unavailable(entry: &Entry, state: &TrustedState, now: u64) -> Option<Meta
 
 impl Loaded {
     pub fn load(repos: &Repos, now: u64) -> Loaded {
+        let len = repos.list.entries.len();
         Loaded {
             entries: repos.list.entries.clone(),
             states: repos.list.entries.iter().map(|e| repos.load_state(e)).collect(),
+            inherited: alloc::vec![false; len],
             now,
         }
+    }
+
+    pub fn is_inherited(&self, i: usize) -> bool {
+        self.inherited.get(i).copied().unwrap_or(false)
     }
 
     /// The names the configured repositories claim as packages for `spam
@@ -705,17 +742,40 @@ impl Loaded {
 /// The CLI error for selection ending at an unavailable repository (D-091
 /// decision 11): the name may be one it listed, or its names are unknown.
 pub fn blocked(entry: &Entry, reason: MetaError, name: &str) -> Error {
-    error("unavailable", blocked_text(entry, reason, &[name]))
+    blocked_for(entry, reason, name, false)
+}
+
+/// Like [`blocked`], naming root's `spam --system update` when `inherited` is true.
+pub fn blocked_for(entry: &Entry, reason: MetaError, name: &str, inherited: bool) -> Error {
+    error("unavailable", blocked_text_for(entry, reason, &[name], inherited))
 }
 
 /// The same for several names, in words.
 pub fn blocked_text(entry: &Entry, reason: MetaError, names: &[&str]) -> String {
+    blocked_text_for(entry, reason, names, false)
+}
+
+/// Like [`blocked_text`], tailoring the remedy when `inherited` is true.
+pub fn blocked_text_for(entry: &Entry, reason: MetaError, names: &[&str], inherited: bool) -> String {
+    let why = if inherited && reason == MetaError::State {
+        "its saved trusted metadata state in the system scope cannot be used (root must remove and add it again in the system scope)".to_string()
+    } else {
+        repo_config::describe(reason)
+    };
+    let action = if !inherited {
+        "run spam update"
+    } else if reason == MetaError::State {
+        "inherited from the system scope; root must repair it in the system scope"
+    } else {
+        "inherited from the system scope; root must run spam --system update"
+    };
     format!(
-        "repository {} is unavailable ({}); it lists or may list {}, so no later repository is used for {} (run spam update)",
+        "repository {} is unavailable ({}); it lists or may list {}, so no later repository is used for {} ({})",
         entry.name,
-        repo_config::describe(reason),
+        why,
         names.join(", "),
-        if names.len() == 1 { "it" } else { "them" }
+        if names.len() == 1 { "it" } else { "them" },
+        action
     )
 }
 
@@ -767,4 +827,118 @@ pub fn versions(state: &TrustedState) -> [(&'static str, u64); 4] {
         ("snapshot", state.floor(Role::Snapshot).version),
         ("targets", state.floor(Role::Targets).version),
     ]
+}
+
+/// Repositories visible to a command: the scope's own repositories first,
+/// followed by any non-duplicate repositories inherited read-only from the
+/// system scope (for a user scope without `--root`; issue #11).
+///
+/// Each position in `loaded.entries` is tracked in `inherited` so CA file
+/// loading (`anchors`) and damage messages (`damaged`) always use the owning
+/// `Repos` (`own` vs `system`).
+pub struct View {
+    pub own: Repos,
+    pub system: Option<Repos>,
+    pub loaded: Loaded,
+    pub inherited: Vec<bool>,
+}
+
+impl View {
+    /// Merge `own` and optional `system` repositories at `now`. Own
+    /// repositories come first; any system repository whose name is already
+    /// configured in `own` is shadowed by `own`.
+    pub fn new(own: Repos, system: Option<Repos>, now: u64) -> View {
+        Self::new_with_catalog(own, system, None, now)
+    }
+
+    /// Like [`View::new`], also normalizing matching official catalog entries
+    /// within `own` and within `system` independently when `catalog` is `Some`
+    /// (preserving custom relative order and keeping all `own` entries ahead of
+    /// inherited `system` entries; spam-011).
+    pub fn new_with_catalog(
+        own: Repos,
+        system: Option<Repos>,
+        catalog: Option<&crate::channels::Catalog>,
+        now: u64,
+    ) -> View {
+        let mut own_entries = own.list.entries.clone();
+        if let Some(cat) = catalog {
+            cat.normalize(&mut own_entries);
+        }
+        let mut entries = Vec::new();
+        let mut states = Vec::new();
+        let mut inherited = Vec::new();
+        for entry in own_entries {
+            states.push(own.load_state(&entry));
+            entries.push(entry);
+            inherited.push(false);
+        }
+        if let Some(sys) = &system {
+            let mut sys_entries = sys.list.entries.clone();
+            if let Some(cat) = catalog {
+                cat.normalize(&mut sys_entries);
+            }
+            for entry in sys_entries {
+                if own.list.find(&entry.name).is_some() {
+                    continue;
+                }
+                states.push(sys.load_state(&entry));
+                entries.push(entry);
+                inherited.push(true);
+            }
+        }
+        View {
+            own,
+            system,
+            loaded: Loaded {
+                entries,
+                states,
+                inherited: inherited.clone(),
+                now,
+            },
+            inherited,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.loaded.entries.is_empty()
+    }
+
+    pub fn is_inherited(&self, pos: usize) -> bool {
+        self.inherited.get(pos).copied().unwrap_or(false)
+    }
+
+    pub fn has_missing(&self) -> bool {
+        self.loaded
+            .states
+            .iter()
+            .any(|s| s.as_ref().err().is_some_and(Damage::missing))
+    }
+
+    fn owner_of(&self, pos: usize) -> &Repos {
+        if self.is_inherited(pos) {
+            self.system.as_ref().unwrap_or(&self.own)
+        } else {
+            &self.own
+        }
+    }
+
+    /// Load the CA certificates for the repository at `pos` from its owning
+    /// scope's `repositories/` directory.
+    pub fn anchors(&self, pos: usize) -> core::result::Result<Option<Rc<TrustAnchors>>, Damage> {
+        let entry = self
+            .loaded
+            .entries
+            .get(pos)
+            .ok_or_else(|| Damage::ca("invalid repository position".to_string()))?;
+        self.owner_of(pos).anchors(entry)
+    }
+
+    /// Damage message naming the owning scope's state or CA file for `pos`.
+    pub fn damaged(&self, pos: usize, damage: &Damage) -> String {
+        match self.loaded.entries.get(pos) {
+            Some(entry) => self.owner_of(pos).damaged_for(entry, damage, self.is_inherited(pos)),
+            None => damage.why.clone(),
+        }
+    }
 }

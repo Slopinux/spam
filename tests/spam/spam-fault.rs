@@ -8,6 +8,10 @@
 //! them on 127.0.0.1 without changing the host; `spam` always uses /etc/hosts.
 //! `SPAM_TEST_SYSTEM_CONFIG=PATH` reads and writes PATH, owned by the caller, in
 //! place of `/etc/spam/config.toml` (D-132), so host suites never touch `/etc`.
+//! `SPAM_TEST_CHANNELS=PATH` reads PATH, owned by the caller, in place of
+//! `/etc/spam/channels.toml` (issue #28), so host suites never touch `/etc`.
+//! `SPAM_TEST_SYSTEM_STATE=PATH` reads PATH in place of `/var/lib/spam` for
+//! inherited system repositories (issue #11), so host suites never touch `/var`.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -47,6 +51,20 @@ fn fault_main(args: sloplibc::args::Args) -> i32 {
             return 2;
         }
         spam::config::set_system_file(&path, fs::uid());
+    }
+    if let Some(path) = fs::environment("SPAM_TEST_CHANNELS") {
+        if !path.starts_with('/') {
+            let _ = sloplibc::errln!("spam-fault: SPAM_TEST_CHANNELS needs an absolute path");
+            return 2;
+        }
+        spam::channels::set_system_file(&path, fs::uid());
+    }
+    if let Some(path) = fs::environment("SPAM_TEST_SYSTEM_STATE") {
+        if !path.starts_with('/') {
+            let _ = sloplibc::errln!("spam-fault: SPAM_TEST_SYSTEM_STATE needs an absolute path");
+            return 2;
+        }
+        spam::scope::set_system_state(&path, fs::uid() != 0);
     }
     if let Some(text) = fs::environment("SPAM_TEST_CONCURRENCY") {
         match text.parse::<usize>() {

@@ -6762,3 +6762,64 @@ raised, its exit status and its class are unchanged. Host case
   which cannot be removed.
 - **Alternatives:** a list of names that must stay would be wrong for another image. A refusal for `rollback` too:
   whoever repairs a system would have to know an option first.
+
+## spam-010 — Ordinary user scopes inherit system repositories read-only (#11)
+
+- **Date:** 2027-01-01 · **Status:** implemented, owner-approved (#11).
+- **Problem:** an ordinary user with no repositories in `~/.local/share/spam` could not run `spam search`,
+  `spam info`, `spam install`, `spam upgrade`, `spam import`, `spam fetch-recipe`, or `spam build`
+  using the system repositories configured by root in `/var/lib/spam`, even though `/var/lib/spam` is
+  world-readable (0755/0644).
+- **Decision:** a user scope without `--root` reads the system scope's configured repositories read-only
+  in addition to its own (`repos::View`). The user's own repositories are checked first; any system
+  repository whose name is not already configured in the user scope follows in the system scope's list
+  order.
+- **Read-only boundary:** user commands never write to `/var/lib/spam`, never take its lock, and never
+  mutate its repositories. Attempting `update NAME`, `repo remove NAME`, `repo disable NAME`,
+  `repo set-mirrors NAME`, or `repo set-ca NAME` on a repository inherited from the system scope is
+  refused with a permission error. `spam update` with no own repositories explains that inherited system
+  repositories are updated by root. `spam repo list` marks inherited entries with `(from system)` (and
+  `"inherited": true` in JSON). When an inherited system repository is expired or damaged, `install`,
+  `info`, `outdated`, `upgrade`, and `repo list` direct the user to have root run `spam --system update`
+  (or repair it in the system scope) instead of telling the user to run `spam update`.
+- **Fresh users, resilience, and HTTPS:** a user with no `~/.local/share/spam` yet can install or import
+  directly from inherited system repositories (creating `~/.local/share/spam` on commit). HTTPS
+  repositories load their stored CA file (`c-*.pem`) from the owning scope (`own` vs `system`).
+  Concurrent root updates are handled by retrying up to three times if a named system state file
+  disappears between reading `list.json` and opening the state file. `spam check` (and removal checks on
+  already-installed `spam info`) treats system-scope inheritance as best-effort without reading
+  `channels.toml`, so broken catalog or unreadable/damaged `/var/lib/spam` never prevents checking a
+  user's own intact packages; commands that require inspecting `/var/lib/spam` name its path on I/O errors.
+- **Isolation:** `--root DIR` never inherits `/var/lib/spam`. `spam doctor` inspects only the target
+  scope's own repositories. If `/var/lib/spam` does not exist at all, an untrusted ancestor (such as
+  container-owned `/var`) is treated as absent, matching D-132 question 8 (`config.rs`).
+
+## spam-011 — Official channel catalog and `spam repo enable` / `disable` (#28)
+
+- **Date:** 2027-01-01 · **Status:** implemented, owner-approved (#28).
+- **Problem:** enabling an official Slopinux channel (`core`, `extra`, `community`, `dev`) required
+  typing the full HTTPS URL, `--ca /etc/slop/gts-root-r4.pem`, and 64-character `--root-sha256`
+  digest, and enabling channels in arbitrary order changed repository priority.
+- **Decision:** keep the official channel list in a data file `/etc/spam/channels.toml` (not hardcoded
+  in `spam`), validated under the same ownership, permission, size (64 KiB), and no-symlink rules as
+  `/etc/spam/config.toml` (D-132). Add `spam repo enable NAME` and `spam repo disable NAME` (both
+  supported with `--sysroot DIR` too).
+- **Fixed priority order and trust identity:** `channels.toml` defines `order = ["core", "extra", "community", "dev"]` and
+  one `[NAME]` table per channel (`url`, `root_sha256`, `ca` iff `https://`, optional `mirrors`,
+  `description`, `warning`). Matching official entries are identified by catalog trust identity (`name`
+  and `root_sha256`), so unrelated custom repositories that reuse a channel name with a different root
+  fingerprint are never promoted or reordered, `repo enable NAME` reports the root-fingerprint collision
+  (not "already enabled"), and `repo disable NAME` refuses and leaves the custom repository untouched
+  (directing the user to `spam repo remove NAME`). Within each scope, both writes (`repo enable` and
+  `repo add`) and reads (`repos::View`) normalize matching official entries into fixed
+  `core -> extra -> community -> dev` order while keeping every custom entry at its slot and preserving
+  custom relative order — including pre-existing out-of-order lists and official channels restored via
+  `repo add` (e.g. `add-core` recovery). `list.json` stays format 2.
+- **Warnings and rollback protection:** `repo enable` prints any `warning` defined for the channel (e.g.
+  `community` and `dev`) and returns it in JSON as `channel_warning`. `repo disable` removes the channel
+  from the scope's active list while retaining its trusted metadata state (just like `repo remove`), so
+  re-enabling it resumes from the retained state and preserves rollback protection.
+- **`--sysroot` and `--root`:** `--sysroot DIR` reads `DIR/etc/spam/channels.toml` first and falls back
+  to the running system's `/etc/spam/channels.toml` when missing (similarly resolving `ca` under `DIR`
+  first, then the running system). `--root DIR` never reads `/etc/spam/channels.toml`. `spam repo list`
+  shows disabled catalog channels after enabled/inherited repositories (`status: "disabled"`).

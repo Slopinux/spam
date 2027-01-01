@@ -16,7 +16,7 @@
 //! tests/spam/completion-cases.rs fails while a command the parser accepts is
 //! missing here, or while an option here is unknown to the parser.
 use crate::{
-    fs, repos,
+    channels, fs, repos,
     scope::{self, Target},
     store, sysroot,
 };
@@ -38,6 +38,8 @@ pub enum Names {
     Profiles,
     /// The configured repositories of the selected scope.
     Repositories,
+    /// Disabled catalog channels available to enable (`spam repo enable`).
+    Channels,
 }
 
 /// One command (or `repo`, `profile` or `key` subcommand) for completion.
@@ -78,7 +80,7 @@ const fn command(words: &'static str, common: &'static [&'static str], options: 
 const P: &[&str] = &["--profile"];
 const PD: &[&str] = &["--profile", "--dry-run"];
 const PDA: &[&str] = &["--profile", "--dry-run", "--allow-remove-system"];
-use Names::{Installed, Nothing, Profiles, Repositories};
+use Names::{Channels, Installed, Nothing, Profiles, Repositories};
 
 /// Every command of `spam`, in the order `spam completion` offers them.
 pub const COMMANDS: &[Command] = &[
@@ -113,6 +115,8 @@ pub const COMMANDS: &[Command] = &[
     command("repo list", TARGET, &[], Nothing),
     command("repo add", TARGET, &["--root-sha256", "--mirror", "--ca"], Nothing),
     command("repo remove", TARGET, &["--forget"], Repositories),
+    command("repo enable", TARGET, &[], Channels),
+    command("repo disable", TARGET, &[], Repositories),
     command("repo set-mirrors", STATE, &["--mirror"], Repositories),
     command("repo set-ca", STATE, &[], Repositories),
     command("repo update", TARGET, &[], Repositories),
@@ -378,6 +382,7 @@ pub fn local_names(kind: Names, scope: &Scope) -> Vec<String> {
         Names::Installed => installed(&target).unwrap_or_default(),
         Names::Profiles => profiles(&target).unwrap_or_default(),
         Names::Repositories => repositories(&target).unwrap_or_default(),
+        Names::Channels => available_channels(&target),
     }
 }
 
@@ -420,6 +425,20 @@ fn repositories(target: &Target) -> fs::Result<Vec<String>> {
     };
     let list = repos::Repos::open(&root, &target.shown_state(), policy, false)?.list;
     Ok(list.entries.into_iter().map(|e| e.name).collect())
+}
+
+/// Catalog channels not yet enabled in the target's own scope.
+fn available_channels(target: &Target) -> Vec<String> {
+    let Ok(Some(catalog)) = channels::Catalog::load(target) else {
+        return Vec::new();
+    };
+    let enabled = repositories(target).unwrap_or_default();
+    catalog
+        .channels
+        .into_iter()
+        .map(|c| c.name)
+        .filter(|n| !enabled.contains(n))
+        .collect()
 }
 
 pub const USAGE: &str = "usage: spam completion WORD... (the words after spam; the last one, possibly empty, is completed)";

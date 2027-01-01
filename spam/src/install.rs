@@ -259,77 +259,82 @@ impl Prepared {
         // follows only what that version can need (maintainer finding P2).
         let mut claimed = alloc::collections::BTreeSet::new();
         let mut chosen = None;
-        let repositories = match (&scope_root, request) {
-            (Some(root), _) if by_name => {
-                let repos = Repos::open(root, &target.shown_state(), target.policy(), false)?;
-                if repos.list.entries.is_empty() {
-                    None
-                } else {
-                    let loaded = Loaded::load(&repos, fs::now()?);
-                    let sources = loaded.sources();
-                    let stop = |stop| repo_install::stopped(stop, &loaded);
-                    let (picked, considered) = if let Request::Package(spec) | Request::Binary(spec) = request {
-                        // --binary excludes installed copies only for the requested
-                        // package. Dependencies still use the full installed set.
-                        let existing = if matches!(request, Request::Binary(_)) { &[][..] } else { installed.as_slice() };
-                        let mut offers = repo_install::requested(&sources, &spec.name, repos::ARCHITECTURE).map_err(stop)?;
-                        let considered = installed.len() + offers.len();
-                        if considered > resolver::MAX_CANDIDATES {
-                            return Err(stop(repo_install::Stop::Limit));
-                        }
-                        // D-114, 190.b: parse relations only for the chosen version.
-                        for rule in &rules {
-                            let all = chosen_version(spec, existing, &offers)?;
-                            offers.retain(|o| offered(&rule.lock, o.target));
-                            if let (None, Some(v)) = (chosen_version(spec, existing, &offers)?, all) {
-                                return Err(rule.refused(&spec.name, &v, None));
-                            }
-                        }
-                        let version = chosen_version(spec, existing, &offers)?;
-                        let mut pool = Vec::new();
-                        for offer in &offers {
-                            if version.as_deref() == Some(offer.target.version.as_str()) {
-                                pool.push(placeholder(&loaded, offer.repository, offer.target, optional)?);
-                            }
-                        }
-                        sort_candidates(&mut pool);
-                        let chosen = choose(spec, existing, &mut pool).map_err(|e| match (e, request) {
-                            (Error::NoPackage(_), Request::Binary(spec)) => no_binary(spec),
-                            (e, _) => e,
-                        })?;
-                        (chosen, considered)
-                    } else {
-                        (file.take().ok_or(Error::Invalid("missing build output"))?, installed.len() + 1)
-                    };
-                    let metadata: Vec<Package> = installed.iter().map(|c| c.metadata.clone()).collect();
-                    let found = repo_install::discover(
-                        &sources,
-                        &picked.metadata,
-                        repos::ARCHITECTURE,
-                        &metadata,
-                        optional,
-                        considered,
-                        &allowed,
-                    )
-                    .map_err(stop)?;
-                    claimed = found.claimed;
-                    unlisted.add(found.withheld, optional);
-                    for offer in &found.offers {
-                        supplied.push(placeholder(&loaded, offer.repository, offer.target, optional)?);
+        let repositories = if by_name {
+            let own = match &scope_root {
+                Some(root) => Repos::open(root, &target.shown_state(), target.policy(), false)?,
+                None => Repos::none(&target.shown_state(), target.policy()),
+            };
+            let view = crate::repo_cli::view_with_own(target, own, fs::now()?)?;
+            if view.is_empty() {
+                None
+            } else {
+                let sources = view.loaded.sources();
+                let stop = |stop| repo_install::stopped(stop, &view.loaded);
+                let (picked, considered) = if let Request::Package(spec) | Request::Binary(spec) = request {
+                    // --binary excludes installed copies only for the requested
+                    // package. Dependencies still use the full installed set.
+                    let existing = if matches!(request, Request::Binary(_)) { &[][..] } else { installed.as_slice() };
+                    let mut offers = repo_install::requested(&sources, &spec.name, repos::ARCHITECTURE).map_err(stop)?;
+                    let considered = installed.len() + offers.len();
+                    if considered > resolver::MAX_CANDIDATES {
+                        return Err(stop(repo_install::Stop::Limit));
                     }
-                    chosen = Some(picked);
-                    let cache = Cache::open(root, &target.shown_state(), target.policy(), false)?;
-                    Some((repos, loaded, cache))
+                    // D-114, 190.b: parse relations only for the chosen version.
+                    for rule in &rules {
+                        let all = chosen_version(spec, existing, &offers)?;
+                        offers.retain(|o| offered(&rule.lock, o.target));
+                        if let (None, Some(v)) = (chosen_version(spec, existing, &offers)?, all) {
+                            return Err(rule.refused(&spec.name, &v, None));
+                        }
+                    }
+                    let version = chosen_version(spec, existing, &offers)?;
+                    let mut pool = Vec::new();
+                    for offer in &offers {
+                        if version.as_deref() == Some(offer.target.version.as_str()) {
+                            pool.push(placeholder(&view.loaded, offer.repository, offer.target, optional)?);
+                        }
+                    }
+                    sort_candidates(&mut pool);
+                    let chosen = choose(spec, existing, &mut pool).map_err(|e| match (e, request) {
+                        (Error::NoPackage(_), Request::Binary(spec)) => no_binary(spec),
+                        (e, _) => e,
+                    })?;
+                    (chosen, considered)
+                } else {
+                    (file.take().ok_or(Error::Invalid("missing build output"))?, installed.len() + 1)
+                };
+                let metadata: Vec<Package> = installed.iter().map(|c| c.metadata.clone()).collect();
+                let found = repo_install::discover(
+                    &sources,
+                    &picked.metadata,
+                    repos::ARCHITECTURE,
+                    &metadata,
+                    optional,
+                    considered,
+                    &allowed,
+                )
+                .map_err(stop)?;
+                claimed = found.claimed;
+                unlisted.add(found.withheld, optional);
+                for offer in &found.offers {
+                    supplied.push(placeholder(&view.loaded, offer.repository, offer.target, optional)?);
                 }
+                chosen = Some(picked);
+                let cache = match &scope_root {
+                    Some(root) => Cache::open(root, &target.shown_state(), target.policy(), false)?,
+                    None => Cache::none(&target.shown_state(), target.policy()),
+                };
+                Some((view, cache))
             }
-            _ => None,
+        } else {
+            None
         };
         sort_candidates(&mut supplied);
         let mut root = match (file, chosen, request) {
             (Some(c), _, _) => c,
             (None, Some(c), _) => c,
             (None, None, Request::Package(spec) | Request::Binary(spec))
-                if repositories.as_ref().is_none_or(|(_, loaded, _)| loaded.entries.is_empty())
+                if repositories.as_ref().is_none_or(|(view, _)| view.is_empty())
                     && !installed.iter().chain(&supplied).any(|c| c.record.name == spec.name) =>
             {
                 return Err(repos::error(
@@ -390,7 +395,7 @@ impl Prepared {
         let tls_warnings = fetch_selected(
             &mut candidates,
             &selected,
-            repositories.as_ref().map(|(r, l, c)| (r, l, c)),
+            repositories.as_ref().map(|(v, c)| (v, c)),
             downloads,
             dry,
             target.policy(),
@@ -595,7 +600,7 @@ pub(crate) fn outside_lock(
 pub(crate) fn fetch_selected(
     candidates: &mut [Candidate],
     selected: &[usize],
-    repositories: Option<(&Repos, &Loaded, &Cache)>,
+    repositories: Option<(&repos::View, &Cache)>,
     downloads: repo_install::Downloads,
     dry: bool,
     policy: Policy,
@@ -607,12 +612,12 @@ pub(crate) fn fetch_selected(
     let (archives, tls_warnings) = if chosen.is_empty() {
         (Vec::new(), Vec::new())
     } else {
-        let Some((repos, loaded, cache)) = repositories else {
+        let Some((view, cache)) = repositories else {
             return Err(Error::Invalid("repository candidate without repositories"));
         };
         let wanted: Vec<(usize, &crate::repo_metadata::Target)> =
             chosen.iter().map(|(_, position, entry)| (*position, entry)).collect();
-        repo_install::fetch_all(repos, &loaded.entries, cache, &wanted, downloads, !dry)?
+        repo_install::fetch_all(view, cache, &wanted, downloads, !dry)?
     };
     let mut fetched = 0usize;
     let indices: Vec<usize> = chosen.iter().map(|c| c.0).collect();

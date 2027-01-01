@@ -2,7 +2,8 @@
 //! the caller's uid and flags, validating profile names and building the state,
 //! profile and executable-link paths. Nothing here touches the filesystem.
 use crate::fs::{Error, Policy, Result};
-use alloc::{format, string::String};
+use alloc::{boxed::Box, format, string::String};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 /// The system scope's state directory (D-093 decision 3).
 pub const SYSTEM_STATE: &str = "/var/lib/spam";
@@ -88,6 +89,12 @@ pub struct Target {
     /// `--sysroot` (normalised): the root of the system whose scope this is, when
     /// it is not the running one. `state` is then below it.
     pub sysroot: Option<String>,
+    /// True for a user scope without `--root`: it inherits the system scope's
+    /// configured repositories read-only after its own (issue #11).
+    pub inherits_system: bool,
+    /// True when an explicit `--root DIR` was given (not `--sysroot`): keeps
+    /// the state independent of `/var/lib/spam` and `/etc/spam/channels.toml`.
+    pub explicit_root: bool,
 }
 
 /// The state path as stored and linked: absolute, single slashes, no trailing one.
@@ -132,6 +139,8 @@ impl Target {
             profile: String::from(profile),
             bin,
             sysroot: None,
+            inherits_system: kind == Kind::User && root.is_none(),
+            explicit_root: root.is_some(),
         })
     }
     /// The system scope of the system whose root is mounted at `sysroot`
@@ -140,6 +149,7 @@ impl Target {
         let state = format!("{}{}", sysroot, SYSTEM_STATE);
         let mut target = Self::new(Kind::System, Some(&state), profile, None)?;
         target.sysroot = Some(String::from(sysroot));
+        target.explicit_root = false;
         Ok(target)
     }
     pub fn policy(&self) -> Policy {
@@ -176,4 +186,31 @@ pub fn profile_path(state: &str, profile: &str) -> String {
 /// profile's `current` pointer, so a generation switch needs no relinking.
 pub fn link_text(state: &str, name: &str) -> String {
     format!("{}/current/tree/bin/{}", profile_path(&normal(state), DEFAULT), name)
+}
+
+// Test-only override for the system state path inherited by user scopes
+// (issue #11). Only `spam-fault` calls `set_system_state`; production `spam`
+// always reads `SYSTEM_STATE` (`/var/lib/spam`) with `Policy::Shared`.
+static SYSTEM_STATE_PATH: AtomicPtr<String> = AtomicPtr::new(core::ptr::null_mut());
+static SYSTEM_STATE_PRIVATE: AtomicBool = AtomicBool::new(false);
+
+/// Use another system state directory for inherited repositories (test-only).
+/// `private`: open with `Policy::Private` (caller-owned, mode 0700/0600) when
+/// non-root host tests populate it via `--user --root`.
+pub fn set_system_state(path: &str, private: bool) {
+    let leaked = Box::into_raw(Box::new(String::from(path)));
+    SYSTEM_STATE_PATH.store(leaked, Ordering::Relaxed);
+    SYSTEM_STATE_PRIVATE.store(private, Ordering::Relaxed);
+}
+
+/// The overridden system state directory and whether it uses `Policy::Private`
+/// (`None` in production `spam`).
+pub fn system_state_override() -> Option<(String, bool)> {
+    let p = SYSTEM_STATE_PATH.load(Ordering::Relaxed);
+    if p.is_null() {
+        None
+    } else {
+        // SAFETY: a non-null pointer was leaked by `set_system_state` and is never freed.
+        Some((unsafe { (*p).clone() }, SYSTEM_STATE_PRIVATE.load(Ordering::Relaxed)))
+    }
 }

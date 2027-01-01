@@ -49,6 +49,8 @@ pub fn run(c: &mut Checks) {
         "--sysroot /mnt repo update core",
         "--sysroot /mnt repo list",
         "--sysroot /mnt repo remove core",
+        "--sysroot /mnt repo enable extra",
+        "--sysroot /mnt repo disable extra",
         &format!("--sysroot /mnt repo add core /media/core --root-sha256 {}", HEX),
     ] {
         c.check(validate(line) == Ok(()), &format!("sysroot: accepted: {}: {:?}", line, validate(line)));

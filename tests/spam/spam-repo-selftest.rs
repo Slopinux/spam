@@ -34,7 +34,9 @@ sloplibc::entry!(selftest);
 const ENOTDIR: i32 = 20;
 const EACCES: i32 = 13;
 const GUEST: u32 = 1000;
+const GUEST2: u32 = 1001;
 const GUEST_ENV: [&str; 2] = ["HOME=/home/guest", "PATH=/bin"];
+const GUEST2_ENV: [&str; 2] = ["HOME=/home/guest2", "PATH=/bin"];
 const ROOT_ENV: [&str; 2] = ["HOME=/root-home-unused", "PATH=/bin"];
 const SYSTEM_PATH: &str = "/var/lib/spam/profiles/default/current/tree/bin:/bin";
 const REPO: &str = "/srv/repo";
@@ -395,6 +397,30 @@ fn system(c: &mut Checks, digest: &str) -> Result<()> {
     spam(c, g, &["--system", "install", "hello@2"], 1, "system: the user cannot install");
     spam(c, g, &["--system", "cache", "clean", "--yes"], 1, "system: the user cannot clean the cache");
     c.check(snapshot_var()? == before, "system: the user's commands changed nothing in /var/lib/spam");
+    // Issue #11: a fresh ordinary user (no ~/.local/share/spam at all) inherits
+    // /var/lib/spam's `main` repository read-only for search/info/install while
+    // mutating it is refused and /var/lib/spam stays untouched.
+    let g2 = Some(GUEST2);
+    let spam2 = |c: &mut Checks, args: &[&str], code: i32, label: &str| {
+        let got = spawn(g2, "/bin/spam", args, &GUEST2_ENV, None);
+        let ok = exited(&got, code);
+        c.check(ok, label);
+        if !ok {
+            let _ = errln!("spam-repo-selftest: {:?} gave {:?}", args, got);
+        }
+    };
+    spam2(c, &["repo", "list"], 0, "inherit: fresh user lists inherited system repo");
+    spam2(c, &["search", "HELLO"], 0, "inherit: fresh user searches inherited system repo");
+    spam2(c, &["info", "hello"], 0, "inherit: fresh user reads info from inherited system repo");
+    spam2(c, &["install", "hello@1"], 0, "inherit: fresh user installs hello@1 from inherited system repo");
+    c.check(kind("/home/guest2/.local/bin/hello") == Some(ffi::S_IFLNK), "inherit: ~/.local/bin/hello linked");
+    c.check(
+        exited(&spawn(g2, "/home/guest2/.local/bin/hello", &[], &GUEST2_ENV, None), 0),
+        "inherit: user runs program installed from inherited system repo",
+    );
+    spam2(c, &["update", NAME], 1, "inherit: user cannot update inherited system repo");
+    spam2(c, &["repo", "remove", NAME], 1, "inherit: user cannot remove inherited system repo");
+    c.check(snapshot_var()? == before, "inherit: fresh user changed nothing in /var/lib/spam");
     spam(c, None, &["update"], 0, "system: root updates");
     spam(c, None, &["check"], 0, "system: check");
     // Stage 8 #12 part 7 (D-138): cache clean removes the downloaded archives only.
@@ -410,6 +436,21 @@ fn system(c: &mut Checks, digest: &str) -> Result<()> {
     c.check(cache.children(".")?.len() == 1, "system: one archive fetched again");
     spam(c, None, &["repo", "remove", NAME], 0, "system: root removes the repository");
     spam(c, None, &["info", "hello"], 0, "system: the installed package stays");
+    // Issue #28: channel catalog /etc/spam/channels.toml + repo enable/disable.
+    let etc = fs::absolute("/etc", true)?;
+    etc.mode(0o755)?;
+    let etc_spam = etc.mkdir_mode("spam", 0o755)?;
+    let catalog = format!(
+        "order = [\"{}\"]\n\n[{}]\nurl = \"{}\"\nroot_sha256 = \"{}\"\ndescription = \"Main channel\"\n",
+        NAME, NAME, REPO, digest
+    );
+    etc_spam.write_new_mode("channels.toml", catalog.as_bytes(), 0o644)?;
+    spam(c, None, &["repo", "enable", NAME], 0, "channels: root enables channel from /etc/spam/channels.toml");
+    spam(c, None, &["repo", "list"], 0, "channels: repo list after enable");
+    spam(c, None, &["repo", "disable", NAME], 0, "channels: root disables channel");
+    spam(c, None, &["repo", "enable", NAME], 0, "channels: root re-enables channel (resumes retained state)");
+    spam(c, None, &["repo", "remove", NAME], 0, "channels: cleanup");
+    etc_spam.unlink("channels.toml")?;
     Ok(())
 }
 
@@ -419,6 +460,9 @@ fn test(c: &mut Checks) -> Result<()> {
     let guest = home.mkdir("guest")?;
     // SAFETY: root setup in QEMU only: the test account's private home.
     fs::cvt(unsafe { ffi::fchown(guest.0, GUEST, GUEST) })?;
+    let guest2 = home.mkdir("guest2")?;
+    // SAFETY: root setup in QEMU only: the second test account's private home.
+    fs::cvt(unsafe { ffi::fchown(guest2.0, GUEST2, GUEST2) })?;
     let now = fs::now()?;
     c.check(now > 1_700_000_000, "the guest clock is plausible");
     let digest = repository_files(now)?;

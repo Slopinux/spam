@@ -104,7 +104,7 @@ pub(super) fn run(c: &mut Checks) {
             Selection { name: "lib".to_string(), default: "1.0.0".to_string(), pinned: false },
         ],
     };
-    let none = Loaded { entries: Vec::new(), states: Vec::new(), now: 200 };
+    let none = Loaded { entries: Vec::new(), states: Vec::new(), inherited: Vec::new(), now: 200 };
     let rows = upgrade::compare(&db, &none, None).unwrap_or_default();
     c.check(rows.len() == 2, "upgrade: one row per installed name");
     c.check(
@@ -123,6 +123,7 @@ pub(super) fn run(c: &mut Checks) {
             Err(Damage { ca: false, why: "damaged".to_string() }),
             Err(Damage { ca: false, why: "damaged".to_string() }),
         ],
+        inherited: vec![false, false],
         now: 200,
     };
     let rows = upgrade::compare(&db, &damaged, None).unwrap_or_default();

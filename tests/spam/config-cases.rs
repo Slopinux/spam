@@ -614,6 +614,7 @@ fn commands(c: &mut Checks) {
         &["repo", "update", "core"],
         &["repo", "add", "core", "http://example.org/r", "--root-sha256", &root],
         &["repo", "add", "core", "/srv/repo", "--root-sha256", &root],
+        &["repo", "enable", "extra"],
         // Stage 8 #12 parts 2 and 3: they fetch archives as `install NAME` does.
         &["upgrade"],
         &["upgrade", "hello"],
@@ -653,6 +654,7 @@ fn commands(c: &mut Checks) {
         &["profile", "create", "work"],
         &["profile", "remove", "work", "--yes"],
         &["repo", "list"],
+        &["repo", "disable", "extra"],
         &["repo", "remove", "core"],
         &["repo", "remove", "--forget", "core"],
         &["repo", "set-mirrors", "core"],

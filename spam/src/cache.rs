@@ -74,6 +74,16 @@ impl Cache {
         })
     }
 
+    /// An empty cache when the state directory does not exist yet (for example,
+    /// a user's first install from an inherited system repository).
+    pub fn none(state: &str, policy: Policy) -> Cache {
+        Cache {
+            dir: None,
+            policy,
+            path: format!("{}/{}", state, DIRECTORY),
+        }
+    }
+
     /// The cached archive for `target`, re-verified against it. An entry that is
     /// not a plain single-link regular file of the scope's owner and file mode is
     /// an error (`untrusted`) and is left as it is.

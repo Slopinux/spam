@@ -2007,11 +2007,47 @@ cache clean complete: removed 2 file(s) (7551 bytes) from STATE/cache
 
 
 Tests: `spam-unit` (`repo-config-cases`: list format, codes, URLs, discovery, list,
-state and cache files), `spam-fuzz` (lists, codes, repository command lines),
-`spam-core` (`scripts/tests/spam-repo-test.py`, `spam-repo-rules-test.py` and
-`spam-cache-clean-test.py`), `spam-unit` `cache-clean-cases` and
+state and cache files; `channels-cases`: catalog parsing, fixed priority insertion,
+and merged repository views), `spam-fuzz` (lists, codes, repository command lines,
+channel catalogs), `spam-core` (`scripts/tests/spam-repo-test.py`,
+`spam-repo-rules-test.py` and `spam-cache-clean-test.py`), `spam-channels-run`
+(`scripts/tests/spam-channels-test.py`), `spam-unit` `cache-clean-cases` and
 `run-test-spam-repo`; see
 TESTING.md.
+
+#### Inherited system repositories (spam-010, #11) and official channels (spam-011, #28)
+
+An ordinary user scope (without `--root`) sees the system scope's repositories
+(`/var/lib/spam`) read-only after its own: `repo list`, `search`, `info`,
+`install`, `outdated`, `upgrade`, `import`, `fetch-recipe`, `build`, `check`,
+and `remove`'s claimed-name check all consult the user's own repositories first
+and then any non-duplicate system repository in list order. A user repository of
+the same name shadows the system one. `spam repo list` marks inherited entries
+`(from system)` (`"inherited": true` in JSON). Attempting to update, remove,
+disable, or change mirrors/CA on an inherited system repository as an ordinary
+user is refused with a permission error; root updates system repositories.
+`--root DIR` stays independent and never inherits `/var/lib/spam`.
+
+Official distribution channels are described by `/etc/spam/channels.toml` (owned
+by root, mode 0644, no symlinks or hard links, max 64 KiB): top-level
+`order = ["core", "extra", "community", "dev"]` and one `[NAME]` table per
+channel with `url`, `root_sha256`, `ca` (required iff `https://`), and optional
+`mirrors`, `description`, and `warning`.
+
+- `spam repo enable NAME` enables a catalog channel, verifying its root digest
+  and CA file, normalizing matching official entries (`name` + `root_sha256`)
+  into fixed catalog priority order (`core -> extra -> community -> dev`)
+  regardless of enable order or prior `repo add` order (preserving custom
+  repositories' relative order), and printing any channel `warning`
+  (`community`, `dev`). Reads and `repo add` likewise normalize matching
+  official entries within each scope.
+- `spam repo disable NAME` disables a catalog channel in the current scope while
+  retaining its trusted metadata state for rollback protection on re-enable.
+- `spam repo list` lists disabled catalog channels after active and inherited
+  repositories (`status: "disabled"`).
+- `--sysroot DIR` supports `repo enable` and `repo disable`, reading
+  `DIR/etc/spam/channels.toml` first and falling back to `/etc/spam/channels.toml`.
+  `--root DIR` does not read `/etc/spam/channels.toml`.
 
 ### Publishing a repository (Stage 8 #9 part 3, D-116)
 
