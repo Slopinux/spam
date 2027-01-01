@@ -34,6 +34,9 @@ key.write_bytes(subprocess.run([fixture, "key"], capture_output=True, timeout=30
 suite = helpers["Suite"]({"scratch": scratch, "build": build, "fixture": fixture, "key": key})
 
 checks = 0
+# Match spam-fault's SPAM_TEST_SYSTEM_STATE policy: Shared (0755/0644) as uid 0,
+# Private (0700/0600) as a non-root user.
+SYS_SCOPE = ["--system"] if os.geteuid() == 0 else ["--user"]
 
 
 def snapshot(path):
@@ -280,7 +283,7 @@ def test_user_inherits_system_repos():
     sys_state = scratch / "sys-state"
     # Populate the simulated system scope with `core`.
     value(
-        ["--user", "--root", str(sys_state), "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core],
+        [*SYS_SCOPE, "--root", str(sys_state), "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core],
         env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch)},
     )
     sys_before = snapshot(sys_state)
@@ -376,7 +379,7 @@ def test_user_inherits_system_repos():
         ],
     )
     value(
-        ["--user", "--root", str(sys_state), "update"],
+        [*SYS_SCOPE, "--root", str(sys_state), "update"],
         env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch)},
     )
     sys_after_root_update = snapshot(sys_state)
@@ -532,7 +535,7 @@ def test_inherited_system_repo_unavailable_messages():
         ],
     )["1"]
     sys_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch)}
-    value(["--user", "--root", str(sys_exp), "repo", "add", "core", str(repo_exp), "--root-sha256", d_exp], env=sys_env)
+    value([*SYS_SCOPE, "--root", str(sys_exp), "repo", "add", "core", str(repo_exp), "--root-sha256", d_exp], env=sys_env)
 
     home = scratch / "home-exp"
     home.mkdir(mode=0o700)
@@ -592,7 +595,7 @@ def test_check_resilience_and_system_path_errors():
     sys_res = scratch / "sys-res"
     sys_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch)}
     value(
-        ["--user", "--root", str(sys_res), "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core],
+        [*SYS_SCOPE, "--root", str(sys_res), "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core],
         env=sys_env,
     )
     home = scratch / "home-res"
