@@ -266,7 +266,7 @@ pub fn stopped(stop: Stop, loaded: &Loaded) -> Error {
     let entry = |i: usize| loaded.entries.get(i);
     match stop {
         Stop::Unavailable(i, reason, name) => match entry(i) {
-            Some(e) => repos::blocked(e, reason, &name),
+            Some(e) => repos::blocked_for(e, reason, &name, loaded.is_inherited(i)),
             None => Error::Invalid("repository position"),
         },
         Stop::Unsupported(i, name) => repos::unsupported(loaded, i, &name),

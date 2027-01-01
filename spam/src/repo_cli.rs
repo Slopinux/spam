@@ -75,14 +75,22 @@ fn open_system() -> Result<Option<Repos>> {
         None => (scope::SYSTEM_STATE.to_string(), fs::Policy::Shared, true),
     };
     let shown = scope::normal(&path);
-    match store::open_root(&path, policy, false, public) {
+    let result = match store::open_root(&path, policy, false, public) {
         Ok(None) => Ok(None),
-        Ok(Some(root)) => Ok(Some(Repos::open(&root, &shown, policy, false)?)),
+        Ok(Some(root)) => Repos::open(&root, &shown, policy, false).map(Some),
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(v) => Ok(v),
         Err(Error::Invalid(m))
             if (m == fs::SYMLINK_COMPONENT || m == "unsafe state path ancestor") && absent_path(&path) =>
         {
             Ok(None)
         }
+        Err(Error::Io(n)) => Err(repos::error(
+            "io",
+            format!("{}: {} (errno {})", shown, fs::errno_text(n), n),
+        )),
         Err(e) => Err(e),
     }
 }
@@ -619,8 +627,8 @@ pub fn disable(target: &Target, name: &str, hook: Hook) -> Result<Answer> {
             ))
         }
     };
-    if catalog.find(name).is_none() {
-        return Err(repos::error(
+    let ch = catalog.find(name).ok_or_else(|| {
+        repos::error(
             "not-found",
             format!(
                 "{} is not a catalog channel (available channels: {}; use spam repo remove {} for manually added repositories)",
@@ -628,9 +636,9 @@ pub fn disable(target: &Target, name: &str, hook: Hook) -> Result<Answer> {
                 catalog.names().join(", "),
                 name
             ),
-        ));
-    }
-    remove_inner(target, name, true, hook)
+        )
+    })?;
+    remove_inner(target, name, Some(&ch.root_sha256), hook)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -651,9 +659,19 @@ fn add_inner(
             "the system scope's repositories can only be changed by root".to_string(),
         ));
     }
-    let already = || {
+    let already = |existing: &Entry| {
         if from_enable {
-            repos::error("exists", format!("channel {} is already enabled", name))
+            if existing.root_sha256 == *root_sha256 {
+                repos::error("exists", format!("channel {} is already enabled", name))
+            } else {
+                repos::error(
+                    "exists",
+                    format!(
+                        "repository {} is already configured with a different root fingerprint (not catalog channel {}); remove it explicitly with spam repo remove {} first",
+                        name, name, name
+                    ),
+                )
+            }
         } else {
             exists(name)
         }
@@ -661,8 +679,8 @@ fn add_inner(
     // A name already configured is refused before the repository is read
     // (checked again under the lock below).
     let before = reader(target)?;
-    if before.list.find(name).is_some() {
-        return Err(already());
+    if let Some(i) = before.list.find(name) {
+        return Err(already(&before.list.entries[i]));
     }
     // A removed repository of this name and root fingerprint resumes from its
     // retained trusted state, so its rollback protection is kept (owners'
@@ -753,8 +771,8 @@ fn add_inner(
     let (root, _lock) = writer(target, true)?.ok_or(Error::Invalid("state directory"))?;
     hook("locked")?;
     let mut repos = Repos::open(&root, &target.shown_state(), target.policy(), true)?;
-    if repos.list.find(name).is_some() {
-        return Err(already());
+    if let Some(i) = repos.list.find(name) {
+        return Err(already(&repos.list.entries[i]));
     }
     let at = repos.list.retained_for(name, root_sha256);
     if at.map(|i| &repos.list.retained[i]) != kept.as_ref() {
@@ -870,10 +888,11 @@ pub fn remove(target: &Target, name: &str, forget: bool, hook: Hook) -> Result<A
     if forget {
         return forget_repository(target, name, hook);
     }
-    remove_inner(target, name, false, hook)
+    remove_inner(target, name, None, hook)
 }
 
-fn remove_inner(target: &Target, name: &str, channel: bool, hook: Hook) -> Result<Answer> {
+fn remove_inner(target: &Target, name: &str, channel_root: Option<&[u8; 32]>, hook: Hook) -> Result<Answer> {
+    let channel = channel_root.is_some();
     let not_found = || -> Result<Error> {
         if inherited_has(target, name)? {
             return Ok(inherited_refused(name, if channel { "disabled" } else { "removed" }));
@@ -892,6 +911,17 @@ fn remove_inner(target: &Target, name: &str, channel: bool, hook: Hook) -> Resul
     let Some(at) = repos.list.find(name) else {
         return Err(not_found()?);
     };
+    if let Some(expected_root) = channel_root {
+        if repos.list.entries[at].root_sha256 != *expected_root {
+            return Err(repos::error(
+                "invalid",
+                format!(
+                    "repository {} has a different root fingerprint than catalog channel {} (it is a custom repository, not the official channel); remove it explicitly with spam repo remove {}",
+                    name, name, name
+                ),
+            ));
+        }
+    }
     let mut next = repos.list.clone();
     let gone = next.entries.remove(at);
     // Only a state that can be used is kept: a damaged one protects nothing,
@@ -1429,7 +1459,12 @@ fn offer<'a>(loaded: &'a Loaded, spec: &Spec) -> Result<(usize, Vec<&'a Offer>, 
         Selection::Found(i, offers) => (i, offers),
         Selection::Absent => return Err(not_found(&[])),
         Selection::Unavailable(i, reason) => {
-            return Err(repos::blocked(&loaded.entries[i], reason, &spec.name))
+            return Err(repos::blocked_for(
+                &loaded.entries[i],
+                reason,
+                &spec.name,
+                loaded.is_inherited(i),
+            ))
         }
         Selection::Unsupported(i) => return Err(repos::unsupported(loaded, i, &spec.name)),
         // D-130 (review finding P2-2): the first repository that has the name
@@ -1646,8 +1681,20 @@ fn gone_from(targets: &Targets, record: &database::Record, repository: &str, pro
 /// installed from a configured repository that is usable now and no longer
 /// offers that name and version. A repository that is not configured any more,
 /// unavailable or damaged is not judged (nothing is known about it).
+///
+/// Only origin repository lookup by name is needed here (priority order and
+/// `/etc/spam/channels.toml` do not apply), and an unreadable or damaged system
+/// repository list is skipped so `spam check` of a user's own intact packages
+/// does not fail on system-level configuration mistakes.
 pub fn gone(target: &Target, db: &Database) -> Result<Vec<Gone>> {
-    let view = snapshot(target, fs::now()?)?;
+    let now = fs::now()?;
+    let (own, _) = own_snapshot(target, now)?;
+    let system = if target.inherits_system {
+        open_system().ok().flatten()
+    } else {
+        None
+    };
+    let view = View::new(own, system, now);
     let loaded = &view.loaded;
     let mut out = Vec::new();
     for record in &db.packages {
@@ -1701,9 +1748,15 @@ pub fn installed_gone(target: &Target, name: &str, version: &str, repository: &s
     let Ok(now) = fs::now() else {
         return Ok(None);
     };
-    let Ok(view) = snapshot(target, now) else {
+    let Ok((own, _)) = own_snapshot(target, now) else {
         return Ok(None);
     };
+    let system = if target.inherits_system {
+        open_system().ok().flatten()
+    } else {
+        None
+    };
+    let view = View::new(own, system, now);
     let loaded = &view.loaded;
     let Some(i) = loaded.entries.iter().position(|e| e.name == repository) else {
         return Ok(None);

@@ -16,6 +16,7 @@ from runpy import run_path
 import shutil
 import subprocess
 import sys
+import time
 
 root = Path(__file__).resolve().parents[2]
 build = Path(os.environ.get("BUILD", root / "build")).resolve()
@@ -461,6 +462,31 @@ def test_mixed_add_enable_and_legacy_normalization():
     info3 = value(["--user", "info", "shared"], env=env3)
     assert info3["installed"] and info3["version"] == "4.0.0" and info3["repository"] == "dev", info3
 
+    # Trust-identity guard on `repo enable` and `repo disable`: a custom repo
+    # named `core` with a different root_sha256 must neither be reported as
+    # "already enabled" nor be removed by `repo disable core`.
+    state3 = home3 / ".local/share/spam"
+    snap3 = snapshot(state3)
+    e = error(["--user", "repo", "enable", "core"], env=env3)
+    assert e["code"] == "exists" and "different root fingerprint" in e["message"], e
+    assert "already enabled" not in e["message"] and "spam repo remove core" in e["message"], e
+    e = error(["--user", "repo", "disable", "core"], env=env3)
+    assert e["code"] == "invalid" and "different root fingerprint" in e["message"], e
+    assert "spam repo remove core" in e["message"], e
+    assert snapshot(state3) == snap3, "refused enable/disable mutated user state!"
+    rows3 = {r["name"]: r for r in value(["--user", "repo", "list"], env=env3)}
+    assert rows3["core"]["url"] == str(repos_dir / "fake-core") and rows3["core"]["root_sha256"] == d_fake_core, rows3
+
+    # Removing the custom repo explicitly allows enabling and disabling official `core`
+    # (and re-enabling resumes from its retained trusted state).
+    value(["--user", "repo", "remove", "core"], env=env3)
+    en_real = value(["--user", "repo", "enable", "core"], env=env3)
+    assert en_real["ok"] and en_real["changed"] and not en_real["resumed"], en_real
+    dis_real = value(["--user", "repo", "disable", "core"], env=env3)
+    assert dis_real["ok"] and dis_real["changed"] and dis_real["retained"], dis_real
+    en_real2 = value(["--user", "repo", "enable", "core"], env=env3)
+    assert en_real2["ok"] and en_real2["resumed"], en_real2
+
     # Custom repos keep their relative order around normalized official entries.
     pkg_custom2 = suite.archive("customtwo", "1.0.0")
     d_custom2 = suite.publish(
@@ -488,11 +514,131 @@ def test_mixed_add_enable_and_legacy_normalization():
     assert [r["name"] for r in value(["--root", str(iso), "repo", "list"], env=env_cat, executable=cli)] == ["dev", "core"]
 
 
+def test_inherited_system_repo_unavailable_messages():
+    """Review regression (spam#30): when an inherited system repository is
+    expired or damaged, install/info/outdated/upgrade/repo list must tell the
+    user it is inherited from the system scope and root must run
+    `spam --system update` (or repair it in the system scope), never `(run spam update)`."""
+    sys_exp = scratch / "sys-exp"
+    repo_exp = repos_dir / "core-exp"
+    now = int(time.time())
+    d_exp = suite.publish(
+        repo_exp, "core", roots=[suite.root()], version=1,
+        issued=now - 10,
+        expires=[now + 2, now + 86400, now + 86400 * 30],
+        packages=[
+            (pkg_core_only, "p/coreonly-1.0.0.slpkg"),
+            (pkg_shared_core, "p/shared-1.0.0.slpkg"),
+        ],
+    )["1"]
+    sys_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch)}
+    value(["--user", "--root", str(sys_exp), "repo", "add", "core", str(repo_exp), "--root-sha256", d_exp], env=sys_env)
+
+    home = scratch / "home-exp"
+    home.mkdir(mode=0o700)
+    env = make_env(home, sys_exp, channels=scratch / "missing-channels.toml")
+    # Install coreonly while the system repo's timestamp is still valid (leave shared uninstalled).
+    value(["--user", "install", "coreonly"], env=env)
+
+    # Wait until the timestamp expires.
+    time.sleep(3)
+
+    # 1. `install` blocked by expired inherited system repo.
+    e_inst = error(["--user", "install", "shared"], env=env)
+    assert e_inst["code"] == "unavailable", e_inst
+    assert "inherited from the system scope" in e_inst["message"], e_inst
+    assert "root must run spam --system update" in e_inst["message"], e_inst
+    assert "(run spam update)" not in e_inst["message"], e_inst
+
+    # 2. `info` of an uninstalled package blocked by expired inherited system repo.
+    e_info = error(["--user", "info", "shared"], env=env)
+    assert e_info["code"] == "unavailable", e_info
+    assert "inherited from the system scope" in e_info["message"], e_info
+    assert "root must run spam --system update" in e_info["message"], e_info
+    assert "(run spam update)" not in e_info["message"], e_info
+
+    # 3. `outdated` (JSON and human output).
+    out_j = value(["--user", "outdated"], env=env)
+    row = next(r for r in out_j["packages"] if r["name"] == "coreonly")
+    assert row["status"] == "unavailable", row
+    assert "inherited from the system scope" in row["message"] and "root must run spam --system update" in row["message"], row
+    assert "(run spam update)" not in row["message"], row
+    out_h = run(["--user", "outdated"], env=env).stdout.decode()
+    assert "(from system)" in out_h and "root must run spam --system update" in out_h, out_h
+    assert "(run spam update)" not in out_h, out_h
+
+    # 4. `upgrade` blocked by expired inherited system repo.
+    e_up = error(["--user", "upgrade"], env=env)
+    assert e_up["code"] == "unavailable", e_up
+    assert "inherited from the system scope" in e_up["message"], e_up
+    assert "root must run spam --system update" in e_up["message"], e_up
+    assert "(run spam update)" not in e_up["message"], e_up
+
+    # 5. Damaged inherited system repo state file -> root must repair in system scope.
+    state_files = list((sys_exp / "repositories").glob("s-*.json"))
+    assert len(state_files) == 1, state_files
+    state_files[0].write_text("{corrupt")
+    rl_h = run(["--user", "repo", "list"], env=env).stdout.decode()
+    assert "system repository core" in rl_h and "root must remove and add it again in the system scope" in rl_h, rl_h
+    out_dmg_h = run(["--user", "outdated"], env=env).stdout.decode()
+    assert "(from system)" in out_dmg_h and "root must repair it in the system scope" in out_dmg_h, out_dmg_h
+
+
+def test_check_resilience_and_system_path_errors():
+    """Review regression (spam#30): `spam check` (and `info` of installed packages)
+    must not fail because of broken channels.toml, damaged system list.json, or
+    an unreadable system state directory; and commands that do inspect an
+    unreadable system state directory must name its path."""
+    sys_res = scratch / "sys-res"
+    sys_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch)}
+    value(
+        ["--user", "--root", str(sys_res), "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core],
+        env=sys_env,
+    )
+    home = scratch / "home-res"
+    home.mkdir(mode=0o700)
+    env_ok = make_env(home, sys_res)
+    value(["--user", "install", "coreonly"], env=env_ok)
+
+    # (a) Broken channels.toml (unknown key) -> check and installed info still succeed.
+    bad_cat = scratch / "bad-check-channels.toml"
+    bad_cat.write_text("bogus = 1\n")
+    bad_cat.chmod(0o644)
+    env_bad_cat = make_env(home, sys_res, channels=bad_cat)
+    assert value(["--user", "check"], env=env_bad_cat)["ok"]
+    assert value(["--user", "info", "coreonly"], env=env_bad_cat)["installed"]
+
+    # (b) Damaged system list.json -> check and installed info still succeed.
+    list_path = sys_res / "repositories/list.json"
+    saved_list = list_path.read_bytes()
+    try:
+        list_path.write_text("{damaged")
+        assert value(["--user", "check"], env=env_ok)["ok"]
+        assert value(["--user", "info", "coreonly"], env=env_ok)["installed"]
+    finally:
+        list_path.write_bytes(saved_list)
+
+    # (c) Unreadable system state directory (skip permission check when uid 0).
+    if os.geteuid() != 0:
+        try:
+            sys_res.chmod(0o000)
+            assert value(["--user", "check"], env=env_ok)["ok"]
+            assert value(["--user", "info", "coreonly"], env=env_ok)["installed"]
+            e_rl = error(["--user", "repo", "list"], env=env_ok)
+            assert e_rl["code"] == "io" and str(sys_res) in e_rl["message"], e_rl
+            e_s = error(["--user", "search", "coreonly"], env=env_ok)
+            assert e_s["code"] == "io" and str(sys_res) in e_s["message"], e_s
+        finally:
+            sys_res.chmod(0o755)
+
+
 def main():
     test_channels_priority_and_lifecycle()
     test_channels_security()
     test_user_inherits_system_repos()
     test_mixed_add_enable_and_legacy_normalization()
+    test_inherited_system_repo_unavailable_messages()
+    test_check_resilience_and_system_path_errors()
     print(f"spam-channels: PASS ({checks} commands)")
 
 

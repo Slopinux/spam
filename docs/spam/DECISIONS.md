@@ -6779,12 +6779,17 @@ raised, its exit status and its class are unchanged. Host case
   `repo set-mirrors NAME`, or `repo set-ca NAME` on a repository inherited from the system scope is
   refused with a permission error. `spam update` with no own repositories explains that inherited system
   repositories are updated by root. `spam repo list` marks inherited entries with `(from system)` (and
-  `"inherited": true` in JSON).
-- **Fresh users and HTTPS:** a user with no `~/.local/share/spam` yet can install or import directly
-  from inherited system repositories (creating `~/.local/share/spam` on commit). HTTPS repositories load
-  their stored CA file (`c-*.pem`) from the owning scope (`own` vs `system`). Concurrent root updates
-  are handled by retrying up to three times if a named system state file disappears between reading
-  `list.json` and opening the state file.
+  `"inherited": true` in JSON). When an inherited system repository is expired or damaged, `install`,
+  `info`, `outdated`, `upgrade`, and `repo list` direct the user to have root run `spam --system update`
+  (or repair it in the system scope) instead of telling the user to run `spam update`.
+- **Fresh users, resilience, and HTTPS:** a user with no `~/.local/share/spam` yet can install or import
+  directly from inherited system repositories (creating `~/.local/share/spam` on commit). HTTPS
+  repositories load their stored CA file (`c-*.pem`) from the owning scope (`own` vs `system`).
+  Concurrent root updates are handled by retrying up to three times if a named system state file
+  disappears between reading `list.json` and opening the state file. `spam check` (and removal checks on
+  already-installed `spam info`) treats system-scope inheritance as best-effort without reading
+  `channels.toml`, so broken catalog or unreadable/damaged `/var/lib/spam` never prevents checking a
+  user's own intact packages; commands that require inspecting `/var/lib/spam` name its path on I/O errors.
 - **Isolation:** `--root DIR` never inherits `/var/lib/spam`. `spam doctor` inspects only the target
   scope's own repositories. If `/var/lib/spam` does not exist at all, an untrusted ancestor (such as
   container-owned `/var`) is treated as absent, matching D-132 question 8 (`config.rs`).
@@ -6799,11 +6804,13 @@ raised, its exit status and its class are unchanged. Host case
   in `spam`), validated under the same ownership, permission, size (64 KiB), and no-symlink rules as
   `/etc/spam/config.toml` (D-132). Add `spam repo enable NAME` and `spam repo disable NAME` (both
   supported with `--sysroot DIR` too).
-- **Fixed priority order:** `channels.toml` defines `order = ["core", "extra", "community", "dev"]` and
+- **Fixed priority order and trust identity:** `channels.toml` defines `order = ["core", "extra", "community", "dev"]` and
   one `[NAME]` table per channel (`url`, `root_sha256`, `ca` iff `https://`, optional `mirrors`,
   `description`, `warning`). Matching official entries are identified by catalog trust identity (`name`
   and `root_sha256`), so unrelated custom repositories that reuse a channel name with a different root
-  fingerprint are never promoted or reordered. Within each scope, both writes (`repo enable` and
+  fingerprint are never promoted or reordered, `repo enable NAME` reports the root-fingerprint collision
+  (not "already enabled"), and `repo disable NAME` refuses and leaves the custom repository untouched
+  (directing the user to `spam repo remove NAME`). Within each scope, both writes (`repo enable` and
   `repo add`) and reads (`repos::View`) normalize matching official entries into fixed
   `core -> extra -> community -> dev` order while keeping every custom entry at its slot and preserving
   custom relative order — including pre-existing out-of-order lists and official channels restored via

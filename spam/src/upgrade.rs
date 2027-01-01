@@ -111,6 +111,8 @@ pub struct Row {
     pub available: Option<String>,
     pub status: Status,
     pub message: Option<String>,
+    /// True when `repository` is inherited read-only from the system scope.
+    pub inherited: bool,
 }
 
 /// The version an upgrade takes from `offered`: the one `install NAME` would
@@ -153,6 +155,7 @@ pub fn compare(db: &Database, loaded: &Loaded, lock: Option<&Lock>) -> Result<Ve
             available: None,
             status: Status::Absent,
             message: None,
+            inherited: false,
         };
         let entry = |i: usize| loaded.entries.get(i).ok_or(Error::Invalid("repository position"));
         match repository::select(&sources, name, repos::ARCHITECTURE) {
@@ -173,9 +176,11 @@ pub fn compare(db: &Database, loaded: &Loaded, lock: Option<&Lock>) -> Result<Ve
             }
             Selection::Unavailable(i, reason) => {
                 let e = entry(i)?;
+                let inherited = loaded.is_inherited(i);
                 row.repository = Some(e.name.clone());
                 row.status = Status::Unavailable;
-                row.message = Some(repos::blocked_text(e, reason, &[name]));
+                row.inherited = inherited;
+                row.message = Some(repos::blocked_text_for(e, reason, &[name], inherited));
             }
             Selection::Unsupported(i) => {
                 let e = entry(i)?;
@@ -318,9 +323,14 @@ fn row_text(row: &Row) -> String {
         ),
         // The reason is in the line of the repository, once.
         Status::Unavailable => format!(
-            "{} unknown: repository {} is unavailable (run spam update)",
+            "{} unknown: repository {} is unavailable ({})",
             what,
-            row.repository.as_deref().unwrap_or("")
+            row.repository.as_deref().unwrap_or(""),
+            if row.inherited {
+                "inherited from the system scope; root must run spam --system update"
+            } else {
+                "run spam update"
+            }
         ),
         Status::Unsupported => format!("{} unknown: {}", what, row.message.as_deref().unwrap_or("")),
         Status::Current => match &row.message {
@@ -358,15 +368,25 @@ pub fn ages(loaded: &Loaded) -> (Json, Vec<String>) {
             ("last_update", text(&e.result)),
             ("status", text(if reason.is_none() { "ok" } else { "unavailable" })),
         ]));
+        let inherited = loaded.is_inherited(i);
+        let suffix = match reason {
+            None => String::new(),
+            Some(r) if inherited && r == MetaError::State => {
+                ", unavailable: its saved trusted metadata state in the system scope cannot be used (root must repair it in the system scope)".to_string()
+            }
+            Some(r) if inherited => format!(
+                ", unavailable: {} (inherited from the system scope; root must run spam --system update)",
+                repo_config::describe(r)
+            ),
+            Some(r) => format!(", unavailable: {}", repo_config::describe(r)),
+        };
         lines.push(crate::display::line(&format!(
-            "repository {}: metadata from the last spam update at {} ({}){}",
+            "repository {}{}: metadata from the last spam update at {} ({}){}",
             e.name,
+            if inherited { " (from system)" } else { "" },
             crate::date::format(e.checked),
             ago(loaded.now.saturating_sub(e.checked)),
-            match reason {
-                None => String::new(),
-                Some(r) => format!(", unavailable: {}", repo_config::describe(r)),
-            }
+            suffix
         )));
     }
     if lines.is_empty() {
@@ -581,7 +601,9 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
             if !blocked.is_empty() {
                 let why: Vec<String> = blocked
                     .iter()
-                    .map(|(i, reason, names)| repos::blocked_text(&loaded.entries[*i], *reason, names))
+                    .map(|(i, reason, names)| {
+                        repos::blocked_text_for(&loaded.entries[*i], *reason, names, loaded.is_inherited(*i))
+                    })
                     .collect();
                 return Err(repos::error("unavailable", format!("nothing was upgraded: {}", why.join("; "))));
             }
