@@ -64,6 +64,22 @@ pub fn run(c: &mut Checks, digest: &str) -> Result<()> {
     etc_spam.write_new_mode("channels.toml", catalog.as_bytes(), 0o644)?;
     spam(c, None, &["--sysroot", NEW, "repo", "disable", NAME], 0, "sysroot: repo disable");
     spam(c, None, &["--sysroot", NEW, "repo", "enable", NAME], 0, "sysroot: repo enable (fallback to live catalog)");
+    // Regression: --sysroot pointing at a non-directory or missing path must fail
+    // with error code `sysroot` before inspecting `<sysroot>/etc/spam/channels.toml`.
+    let file_target = spam::scope::Target::beneath("/bin/slophello", spam::scope::DEFAULT)?;
+    c.check(
+        matches!(spam::channels::Catalog::load(&file_target), Err(Error::Repo("sysroot", ref m)) if m.contains("symbolic link or not a directory")),
+        "sysroot: Catalog::load refuses a non-directory --sysroot with code sysroot",
+    );
+    let missing_target = spam::scope::Target::beneath("/no-such-sysroot", spam::scope::DEFAULT)?;
+    c.check(
+        matches!(spam::channels::Catalog::load(&missing_target), Err(Error::Repo("sysroot", ref m)) if m.contains("does not exist")),
+        "sysroot: Catalog::load refuses a missing --sysroot with code sysroot",
+    );
+    spam(c, None, &["--sysroot", "/bin/slophello", "repo", "add", NAME, REPO, "--root-sha256", digest], 1, "sysroot: repo add refuses a file as --sysroot");
+    spam(c, None, &["--sysroot", "/bin/slophello", "repo", "list"], 1, "sysroot: repo list refuses a file as --sysroot");
+    spam(c, None, &["--sysroot", "/bin/slophello", "repo", "enable", NAME], 1, "sysroot: repo enable refuses a file as --sysroot");
+    spam(c, None, &["--sysroot", "/bin/slophello", "repo", "disable", NAME], 1, "sysroot: repo disable refuses a file as --sysroot");
     etc_spam.unlink("channels.toml")?;
     drop(etc_spam);
     spam(c, None, &["install", "hello@1", "--sysroot", NEW, "--dry-run"], 0, "sysroot: a dry run");

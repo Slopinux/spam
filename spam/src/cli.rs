@@ -2094,7 +2094,7 @@ fn execute(o: &Options, hook: Hook, runner: Runner) -> Result<()> {
         return output(o, text(HELP), HELP);
     }
     if o.command == "version" {
-        return output(o, text("spam 0.3.0"), "spam 0.3.0");
+        return output(o, text("spam 0.3.1"), "spam 0.3.1");
     }
     if o.command == "build" || o.command == "package" || o.source_install {
         return build_command(o, hook, runner);
