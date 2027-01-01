@@ -3,6 +3,15 @@
 Shared rules, deadlines and quality gates: [TESTING.md](https://github.com/Slopinux/slopinux/blob/main/docs/TESTING.md). Statements that cite
 STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://github.com/Slopinux/slopinux/blob/main/docs/STATUS-ARCHIVE.md).
 
+- `make licence-release-test` (part of `make check` and `make release`, D-294,
+  `Slopinux/slopinux#641`) — runs `scripts/tests/spam-licence-test.py`: checks
+  that `sdk/toolchain.mk` pins Rust `1.96.0`, verifies the three source notices
+  (`LICENSE`, `licenses/rust/LICENSE-MIT`, `licenses/rust/Unicode-3.0.txt`)
+  against their reviewed digests, confirms `make -n release` passes all three
+  under `share/licenses/spam/` via `--files`, prepares/signs/publishes/installs
+  the `spam` package into an isolated `--root`, checks all three installed
+  files byte-for-byte with mode `0644`, and runs 6 negative checks confirming
+  that any missing or altered notice fails verification.
 - `make spam-channels-run` (part of `make check`, spam-010 & spam-011) — host
   integration tests (`scripts/tests/spam-channels-test.py`, 117 commands) using
   `spam-fault` with `SPAM_TEST_CHANNELS` and `SPAM_TEST_SYSTEM_STATE` (never
