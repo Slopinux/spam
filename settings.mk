@@ -7,16 +7,30 @@ RELEASE_VERSION  := 0.3.0
 RELEASE_PROGRAMS := spam
 UBSAN_PROGRAMS   := spam-https-test-ubsan
 
+# Package licence notices (D-294, Slopinux/slopinux#641): Slopinux MIT licence
+# plus the Rust 1.96.0 core/alloc and Unicode licences retained in the binary.
+LICENCE_FILES := \
+	share/licenses/spam/LICENSE=LICENSE \
+	share/licenses/spam/rust/LICENSE-MIT=licenses/rust/LICENSE-MIT \
+	share/licenses/spam/rust/Unicode-3.0.txt=licenses/rust/Unicode-3.0.txt
+LICENCE_SOURCES := $(foreach item,$(LICENCE_FILES),$(word 2,$(subst =, ,$(item))))
+
+release: $(LICENCE_SOURCES)
+release: RELEASE_FILES += --files $(LICENCE_FILES)
+
 $(eval $(call BOOT_TEST,spam,tests/spam/boot.sl,spam))
 
-.PHONY: version-test version-refusal-test
-CHECK_TARGETS += version-test version-refusal-test
-release: version-test
+.PHONY: version-test version-refusal-test licence-release-test
+CHECK_TARGETS += version-test version-refusal-test licence-release-test
+release: version-test licence-release-test
 version-test: $(BUILD)/.audit-spam
 	@[ "$$($(BIN)/spam --version)" = "spam $(RELEASE_VERSION)" ] || { \
 	    echo "version-test: FAIL: spam --version is not $(RELEASE_VERSION), the version in settings.mk" >&2; \
 	    exit 1; }
 	@echo "version-test: PASS (spam $(RELEASE_VERSION))"
+
+licence-release-test: version-test $(LICENCE_SOURCES)
+	@$(PYTHON) scripts/tests/spam-licence-test.py "$(BUILD)" "$(RELEASE_VERSION)"
 
 # A release with another version than the program's must be refused before anything is written,
 # also if this make got BUILD from the environment: a release is only made in build/.
