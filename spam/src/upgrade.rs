@@ -385,9 +385,10 @@ pub fn outdated(target: &Target) -> Result<Answer> {
         Some(s) => s.lockfile()?,
         None => None,
     };
-    let (_repos, loaded) = crate::repo_cli::snapshot(target, fs::now()?)?;
-    let rows = compare(&db, &loaded, lock.as_ref())?;
-    let (repositories, mut lines) = ages(&loaded);
+    let view = crate::repo_cli::snapshot(target, fs::now()?)?;
+    let loaded = &view.loaded;
+    let rows = compare(&db, loaded, lock.as_ref())?;
+    let (repositories, mut lines) = ages(loaded);
     let mut shown = 0;
     for row in rows
         .iter()
@@ -549,10 +550,11 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
     s.audit()?;
     let locked = s.lockfile()?;
     let lock_path = s.lock_path();
-    let repos = Repos::open(root, &target.shown_state(), target.policy(), false)?;
-    let loaded = Loaded::load(&repos, fs::now()?);
-    let rows = compare(&s.db, &loaded, locked.as_ref())?;
-    let repositories = ages(&loaded);
+    let own = Repos::open(root, &target.shown_state(), target.policy(), false)?;
+    let view = crate::repo_cli::view_with_own(target, own, fs::now()?)?;
+    let loaded = &view.loaded;
+    let rows = compare(&s.db, loaded, locked.as_ref())?;
+    let repositories = ages(loaded);
     let wanted: Vec<&Row> = match name {
         Some(n) => {
             let row = rows.iter().find(|r| r.name == n).ok_or_else(|| Error::Missing(n.to_string()))?;
@@ -603,7 +605,7 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
         });
     }
     let sources = loaded.sources();
-    let stop = |stop| repo_install::stopped(stop, &loaded);
+    let stop = |stop| repo_install::stopped(stop, loaded);
     let mut claimed: BTreeSet<String> = BTreeSet::new();
     let mut supplied: Vec<Candidate> = Vec::new();
     let mut picked: Vec<(Candidate, usize)> = Vec::new();
@@ -628,7 +630,7 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
         let mut pool = Vec::new();
         for offer in &offers {
             if offer.target.version == version && allowed(offer.target) {
-                pool.push(install::placeholder(&loaded, offer.repository, offer.target, with_optional)?);
+                pool.push(install::placeholder(loaded, offer.repository, offer.target, with_optional)?);
             }
         }
         // Only the chosen version's entries become candidates of the plan.
@@ -673,7 +675,7 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
             if considered > MAX_CANDIDATES {
                 return Err(stop(repo_install::Stop::Limit));
             }
-            supplied.push(install::placeholder(&loaded, offer.repository, offer.target, false)?);
+            supplied.push(install::placeholder(loaded, offer.repository, offer.target, false)?);
         }
         steps.push(Step {
             name: row.name.clone(),
@@ -724,7 +726,7 @@ pub fn plan(target: &Target, name: Option<&str>, dry: bool, downloads: Downloads
     let tls_warnings = install::fetch_selected(
         &mut candidates,
         &selected,
-        cache.as_ref().map(|c| (&repos, &loaded, c)),
+        cache.as_ref().map(|c| (&view, c)),
         downloads,
         dry,
         target.policy(),

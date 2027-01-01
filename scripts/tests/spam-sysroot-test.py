@@ -652,6 +652,34 @@ def interrupted(w):
     return counts
 
 
+def channels_sysroot(w):
+    """`--sysroot DIR repo enable|disable` reads `DIR/etc/spam/channels.toml` or
+    falls back to the live system's `/etc/spam/channels.toml`."""
+    t = Target()
+    at = ["--sysroot", t.at]
+    live_cat = live / "etc/spam/channels.toml"
+    live_cat.write_text(
+        f'order = ["core", "second"]\n\n'
+        f'[core]\nurl = "{shown(w.repo)}"\nroot_sha256 = "{w.digest}"\n\n'
+        f'[second]\nurl = "{shown(w.second)}"\nroot_sha256 = "{w.second_digest}"\nwarning = "second warning"\n'
+    )
+    live_cat.chmod(0o644)
+    try:
+        # Falls back to live `/etc/spam/channels.toml` when target has none yet.
+        en2 = value(*at, "repo", "enable", "second")
+        assert en2["ok"] and en2["sysroot"] == t.at and en2["channel_warning"] == "second warning", en2
+        en1 = value(*at, "repo", "enable", "core")
+        assert en1["ok"] and en1["sysroot"] == t.at, en1
+        # Fixed priority order: core before second even though second was enabled first.
+        assert [r["name"] for r in value(*at, "repo", "list")] == ["core", "second"]
+        dis = value(*at, "repo", "disable", "second")
+        assert dis["ok"] and dis["sysroot"] == t.at and dis["retained"], dis
+        assert [(r["name"], r["status"]) for r in value(*at, "repo", "list")] == [("core", "ok"), ("second", "disabled")]
+        assert value(*at, "check")["ok"]
+    finally:
+        live_cat.unlink()
+
+
 def main():
     if os.geteuid() != 0:
         needs_root()
@@ -671,6 +699,7 @@ def main():
     before = snapshot(live / "var")
     same_as_inside(w)
     other_commands(w)
+    channels_sysroot(w)
     completion(w)
     lock_and_configuration(w)
     repair(w)

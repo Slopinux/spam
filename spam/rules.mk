@@ -2,7 +2,7 @@
 
 .PHONY: httpfixture-test spam-unit-run spam-fuzz-run spam-unit-initramfs run-test-spam-unit \
     clippy-spam-library spam-https-run spam-http-run spam-archive-run spam-build-run \
-    spam-https-repo-run spam-http-repo-run spam-config-run spam-core-run spam-sysroot-run spam-package-run \
+    spam-https-repo-run spam-http-repo-run spam-config-run spam-channels-run spam-core-run spam-sysroot-run spam-package-run \
     spam-codec-run spam-core-initramfs run-test-spam-core spam-sandbox-run \
     spam-sandbox-initramfs run-test-spam-sandbox spam-build-initramfs run-test-spam-build \
     spam-repo-initramfs run-test-spam-repo spam-publish-initramfs run-test-spam-publish \
@@ -21,7 +21,7 @@ ALL_TARGETS += $(BUILD)/.audit-spam-unit $(BUILD)/.audit-spam-fuzz $(BUILD)/.aud
 CHECK_TARGETS += spam-unit-run spam-fuzz-run spam-codec-run spam-package-run spam-core-run spam-sysroot-run \
     spam-core-initramfs spam-unit-initramfs spam-repo-initramfs run-test-spam-repo \
     spam-publish-initramfs run-test-spam-publish spam-http-initramfs spam-https-initramfs \
-    spam-http-repo-run spam-https-repo-run spam-config-run httpfixture-test spam-sandbox-run \
+    spam-http-repo-run spam-https-repo-run spam-config-run spam-channels-run httpfixture-test spam-sandbox-run \
     spam-sandbox-initramfs spam-archive-run spam-build-run spam-build-initramfs
 QEMU_SUITES += run-test-spam-unit run-test-spam-core run-test-spam-sandbox run-test-spam-build \
     run-test-spam-repo run-test-spam-http run-test-spam-https run-test-spam-publish
@@ -115,6 +115,11 @@ spam-http-repo-run: $(BUILD)/.audit-spam $(BUILD)/.audit-spam-fault $(BUILD)/.au
 # (scripts/tests/spam-config-test.py; never reads or writes /etc/spam).
 spam-config-run: $(BUILD)/.audit-spam $(BUILD)/.audit-spam-fault
 	@BUILD="$(BUILD)" $(PYTHON) scripts/tests/spam-config-test.py
+
+# Issues #11 and #28: system repository inheritance and channel catalog enable/disable
+# (scripts/tests/spam-channels-test.py; never reads or writes /etc or /var).
+spam-channels-run: $(BUILD)/.audit-spam $(BUILD)/.audit-spam-fault $(BUILD)/.audit-spam-core-fixture $(BUILD)/.audit-spam-repo-fixture $(SLOPHELLO_AUDIT)
+	@BUILD="$(BUILD)" $(PYTHON) scripts/tests/spam-channels-test.py
 
 spam-core-run: $(BUILD)/.audit-spam $(BUILD)/.audit-spam-fault $(BUILD)/.audit-spam-core-fixture $(BUILD)/.audit-spam-repo-fixture $(SLOPHELLO_AUDIT)
 	@BUILD="$(BUILD)" $(PYTHON) scripts/tests/spam-core-test.py

@@ -3,6 +3,22 @@
 Shared rules, deadlines and quality gates: [TESTING.md](https://github.com/Slopinux/slopinux/blob/main/docs/TESTING.md). Statements that cite
 STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://github.com/Slopinux/slopinux/blob/main/docs/STATUS-ARCHIVE.md).
 
+- `make spam-channels-run` (part of `make check`, spam-010 & spam-011) — host
+  integration tests (`scripts/tests/spam-channels-test.py`, 61 commands) using
+  `spam-fault` with `SPAM_TEST_CHANNELS` and `SPAM_TEST_SYSTEM_STATE` (never
+  reading or writing `/etc` or `/var`), plus real `spam --root`: covers
+  `repo enable`/`disable` from `channels.toml`, fixed priority ordering
+  (`core -> extra -> community -> dev`) regardless of enable order, channel
+  warnings (`community`, `dev`), retained-state resume on re-enable, completion
+  candidates, untrusted/malformed catalog refusals (symlink, world-writable,
+  hard link, bad TOML with line numbers), and user-scope read-only inheritance
+  of system repositories across `repo list`, `search`, `info`, `install` (for a
+  fresh user with no `~/.local/share/spam`), `import`, `outdated`, `upgrade`,
+  user-repo precedence and name shadowing, and permission refusals on mutating
+  inherited repos. Also covered in `spam-unit` (`channels-cases`), `spam-fuzz`
+  (`channels-fuzz`), `spam-sysroot-run` (`channels_sysroot`), QEMU
+  `run-test-spam-repo` (real uid 0 + uid 1001 + `/etc/spam/channels.toml` +
+  `--sysroot`), and `boot-test-spam` (`tests/spam/boot.sl`).
 - `make spam-unit-run` (part of `make check`) — Stage 8 #3 (D-067): 578 hand-made
   checks of SPAM's JSON, TOML-subset, version and constraint parsers: valid documents
   (including the specification's `package.toml`), every malformed case with its exact

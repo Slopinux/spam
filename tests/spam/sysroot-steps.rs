@@ -54,6 +54,18 @@ pub fn run(c: &mut Checks, digest: &str) -> Result<()> {
     spam(c, None, &["--sysroot", NEW, "install", "hello@1"], 1, "sysroot: the running system's packages and repositories are not used");
     c.check(names(NEW)?.is_empty(), "sysroot: a refused install creates nothing");
     spam(c, None, &["--sysroot", NEW, "repo", "add", NAME, REPO, "--root-sha256", digest], 0, "sysroot: repo add");
+    // Issue #28: `--sysroot` repo disable / enable via /etc/spam/channels.toml.
+    let etc_spam = fs::absolute("/etc/spam", true)?;
+    etc_spam.mode(0o755)?;
+    let catalog = format!(
+        "order = [\"{}\"]\n\n[{}]\nurl = \"{}\"\nroot_sha256 = \"{}\"\n",
+        NAME, NAME, REPO, digest
+    );
+    etc_spam.write_new_mode("channels.toml", catalog.as_bytes(), 0o644)?;
+    spam(c, None, &["--sysroot", NEW, "repo", "disable", NAME], 0, "sysroot: repo disable");
+    spam(c, None, &["--sysroot", NEW, "repo", "enable", NAME], 0, "sysroot: repo enable (fallback to live catalog)");
+    etc_spam.unlink("channels.toml")?;
+    drop(etc_spam);
     spam(c, None, &["install", "hello@1", "--sysroot", NEW, "--dry-run"], 0, "sysroot: a dry run");
     c.check(kind("/new/var/lib/spam/profiles").is_none(), "sysroot: the dry run made no profile");
     spam(c, None, &["install", "--system", "--sysroot", NEW, "hello@1"], 0, "sysroot: install with a dependency");

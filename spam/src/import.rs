@@ -18,7 +18,7 @@ use crate::{
     install::{self, Candidate, Prepared},
     lockfile,
     repo_install::{self, Downloads},
-    repos::{self, Loaded, Repos},
+    repos::{self, Repos},
     resolver::MAX_CANDIDATES,
     scope::Target,
     store::{self, Access},
@@ -77,16 +77,17 @@ pub fn plan(target: &Target, wanted: &[Line], dry: bool, downloads: Downloads) -
                 .into(),
         )
     };
-    let Some(root) = &scope_root else {
-        return Err(no_repository());
+    let own = match &scope_root {
+        Some(root) => Repos::open(root, &target.shown_state(), target.policy(), false)?,
+        None => Repos::none(&target.shown_state(), target.policy()),
     };
-    let repos = Repos::open(root, &target.shown_state(), target.policy(), false)?;
-    if repos.list.entries.is_empty() {
+    let view = crate::repo_cli::view_with_own(target, own, fs::now()?)?;
+    if view.is_empty() {
         return Err(no_repository());
     }
-    let loaded = Loaded::load(&repos, fs::now()?);
+    let loaded = &view.loaded;
     let sources = loaded.sources();
-    let stop = |stop| repo_install::stopped(stop, &loaded);
+    let stop = |stop| repo_install::stopped(stop, loaded);
     let mut considered = 0usize;
     let mut missing: Vec<String> = Vec::new();
     let mut roots: Vec<Candidate> = Vec::new();
@@ -118,7 +119,7 @@ pub fn plan(target: &Target, wanted: &[Line], dry: bool, downloads: Downloads) -
         let mut pool = Vec::new();
         for offer in exact {
             if locked.as_ref().is_none_or(|l| install::offered(l, offer.target)) {
-                pool.push(install::placeholder(&loaded, offer.repository, offer.target, false)?);
+                pool.push(install::placeholder(loaded, offer.repository, offer.target, false)?);
             }
         }
         if pool.is_empty() {
@@ -168,7 +169,7 @@ pub fn plan(target: &Target, wanted: &[Line], dry: bool, downloads: Downloads) -
             if considered > MAX_CANDIDATES {
                 return Err(stop(repo_install::Stop::Limit));
             }
-            supplied.push(install::placeholder(&loaded, offer.repository, offer.target, false)?);
+            supplied.push(install::placeholder(loaded, offer.repository, offer.target, false)?);
         }
     }
     // A listed package found as another one's dependency is that root only once.
@@ -209,11 +210,14 @@ pub fn plan(target: &Target, wanted: &[Line], dry: bool, downloads: Downloads) -
             ),
         ));
     }
-    let cache = Cache::open(root, &target.shown_state(), target.policy(), false)?;
+    let cache = match &scope_root {
+        Some(root) => Cache::open(root, &target.shown_state(), target.policy(), false)?,
+        None => Cache::none(&target.shown_state(), target.policy()),
+    };
     let tls_warnings = install::fetch_selected(
         &mut candidates,
         &selected,
-        Some((&repos, &loaded, &cache)),
+        Some((&view, &cache)),
         downloads,
         dry,
         target.policy(),

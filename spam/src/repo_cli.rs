@@ -10,6 +10,7 @@
 //! concurrent change, never a mixture; an ordinary user may run them on the
 //! system scope (D-093 answer I).
 use crate::{
+    channels::{self, Catalog, Channel},
     database::{self, Database},
     fs::{self, Error, Fd, Result},
     json::Json,
@@ -17,10 +18,10 @@ use crate::{
     repo_config::{self, Entry, Retained},
     repo_metadata::{Error as MetaError, Role, Target as Offer, Targets},
     repo_trust::{self, TrustedState},
-    repos::{self, Loaded, Repos},
+    repos::{self, Loaded, Repos, View},
     repo_transport::RepoTransport,
     repository::{self, Selection, Transport},
-    scope::{self, Kind, Target},
+    scope::{self, Target},
     store::{self, Hook},
     version::Version,
     versions::{self, Spec},
@@ -56,14 +57,91 @@ fn writer(target: &Target, create: bool) -> Result<Option<(Fd, Fd)>> {
     Ok(Some((root, lock)))
 }
 
+/// Whether nothing at all exists at the absolute path `path` (D-132 question 8:
+/// if an ancestor is untrusted—such as `/var` owned by uid 65534 inside a
+/// container—and `/var/lib/spam` does not exist at all, there is no system
+/// repository list to inherit or refuse).
+fn absent_path(path: &str) -> bool {
+    let Ok(root) = fs::absolute("/", false) else { return false };
+    matches!(fs::lstat(&root, path), Err(Error::Io(ffi::ENOENT)))
+}
+
+/// Open the system scope's repositories read-only for inheritance by an
+/// ordinary user scope (issue #11). Returns `Ok(None)` when the system state
+/// directory does not exist yet.
+fn open_system() -> Result<Option<Repos>> {
+    let (path, policy, public) = match scope::system_state_override() {
+        Some((p, private)) => (p, if private { fs::Policy::Private } else { fs::Policy::Shared }, false),
+        None => (scope::SYSTEM_STATE.to_string(), fs::Policy::Shared, true),
+    };
+    let shown = scope::normal(&path);
+    match store::open_root(&path, policy, false, public) {
+        Ok(None) => Ok(None),
+        Ok(Some(root)) => Ok(Some(Repos::open(&root, &shown, policy, false)?)),
+        Err(Error::Invalid(m))
+            if (m == fs::SYMLINK_COMPONENT || m == "unsafe state path ancestor") && absent_path(&path) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// The configured repositories and their states for a read-only command, which
 /// takes no lock: the list is read once and the states it names are immutable.
-/// A named state that is missing may have been retired by a writer that
-/// committed a newer list in between (states no list names are deleted after a
-/// successful update, `repo add`, `repo set-ca` or `repo remove --forget`; D-114 round 2), so
-/// the list is read again, up to three times, before such a state is reported
-/// as damaged.
-pub(crate) fn snapshot(target: &Target, now: u64) -> Result<(Repos, Loaded)> {
+/// For a user scope without `--root`, also includes non-duplicate system
+/// repositories read-only after the user's own (issue #11). A named state that
+/// is missing may have been retired by a writer that committed a newer list in
+/// between (states no list names are deleted after a successful update,
+/// `repo add`, `repo set-ca` or `repo remove --forget`; D-114 round 2), so the
+/// list is read again, up to three times, before such a state is reported as
+/// damaged.
+pub(crate) fn snapshot(target: &Target, now: u64) -> Result<View> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let own = reader(target)?;
+        let system = if target.inherits_system { open_system()? } else { None };
+        let view = View::new(own, system, now);
+        if tries >= 3 || !view.has_missing() {
+            return Ok(view);
+        }
+    }
+}
+
+/// Like `snapshot`, for callers that already opened `own` under their scope's
+/// lock (e.g. `install`, `upgrade`, `import`, `build_deps`). Retries up to
+/// three times if a concurrent root update retired an inherited system state.
+pub(crate) fn view_with_own(target: &Target, own: Repos, now: u64) -> Result<View> {
+    view_with_inherit(own, target.inherits_system, now)
+}
+
+/// `view_with_own` taking `inherit_system` explicitly (used by `build_deps`).
+pub(crate) fn view_with_inherit(mut own: Repos, inherit_system: bool, now: u64) -> Result<View> {
+    if !inherit_system {
+        return Ok(View::new(own, None, now));
+    }
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let system = open_system()?;
+        let view = View::new(own, system, now);
+        let sys_missing = view
+            .loaded
+            .states
+            .iter()
+            .zip(&view.inherited)
+            .any(|(s, &inh)| inh && s.as_ref().err().is_some_and(repos::Damage::missing));
+        if tries >= 3 || !sys_missing {
+            return Ok(view);
+        }
+        own = view.own;
+    }
+}
+
+/// Only the target scope's own repositories (no system inheritance), for
+/// `spam doctor` health checks of this scope.
+fn own_snapshot(target: &Target, now: u64) -> Result<(Repos, Loaded)> {
     let mut tries = 0;
     loop {
         tries += 1;
@@ -75,12 +153,28 @@ pub(crate) fn snapshot(target: &Target, now: u64) -> Result<(Repos, Loaded)> {
     }
 }
 
+/// Whether `name` exists in the inherited system scope (for clearer errors when
+/// an ordinary user tries to mutate an inherited system repository).
+fn inherited_has(target: &Target, name: &str) -> Result<bool> {
+    if !target.inherits_system {
+        return Ok(false);
+    }
+    Ok(open_system()?.is_some_and(|s| s.list.find(name).is_some()))
+}
+
+fn inherited_refused(name: &str, action: &str) -> Error {
+    Error::Permission(format!(
+        "repository {} is inherited from the system scope and cannot be {} by an ordinary user (run this command as root)",
+        name, action
+    ))
+}
+
 /// The scope's claimed package names for `spam remove`'s still-needed check
 /// (D-114; issue #180). Read without the lock, as `snapshot` does; a removing
 /// writer already holds the scope lock.
 pub fn claims(target: &Target) -> Result<repos::Claims> {
-    let (_repos, loaded) = snapshot(target, fs::now()?)?;
-    Ok(loaded.claims())
+    let view = snapshot(target, fs::now()?)?;
+    Ok(view.loaded.claims())
 }
 
 /// The configured repositories for a read-only command (no lock).
@@ -307,16 +401,51 @@ fn mirrors_text(entry: &Entry) -> String {
     out
 }
 
-/// That the scope has no repository. An ordinary user learns whether the system has one, because
-/// the two scopes are separate (D-093, #11).
+/// `repo list` row of a disabled catalog channel (issue #28).
+fn disabled_row(ch: &Channel) -> (Json, String) {
+    let value = database::object(&[
+        ("name", text(&ch.name)),
+        ("url", text(&ch.url)),
+        ("mirrors", Json::Array(ch.mirrors.iter().map(|m| text(m)).collect())),
+        ("ca_sha256", Json::Null),
+        ("root_sha256", text(&crate::repo_metadata::hex(&ch.root_sha256))),
+        ("status", text("disabled")),
+        ("reason", Json::Null),
+        ("message", Json::Null),
+        ("last_update", Json::Null),
+        ("checked", Json::Null),
+        ("versions", Json::Null),
+        ("packages", Json::from_u64(0)),
+        ("expires", Json::Null),
+        ("inherited", Json::Bool(false)),
+        ("description", text(&ch.description)),
+        ("warning", ch.warning.as_deref().map_or(Json::Null, text)),
+    ]);
+    let desc = if ch.description.is_empty() {
+        String::new()
+    } else {
+        format!(" - {}", ch.description)
+    };
+    let human = crate::display::line(&format!(
+        "{} {} disabled{} (enable with spam repo enable {})",
+        ch.name, ch.url, desc, ch.name
+    ));
+    (value, human)
+}
+
+/// That the scope has no own repository. For `spam update` as an ordinary user
+/// whose scope inherits system repositories, explains that those are read-only
+/// and updated by root (#11).
 pub fn none_configured(target: &Target) -> String {
     let mut line = "no repositories configured".to_string();
-    if target.kind == Kind::User && target.bin.is_some() {
-        let system = Target::new(Kind::System, None, scope::DEFAULT, None).and_then(|t| reader(&t));
-        let names: Vec<String> = system.map_or(Vec::new(), |r| r.list.entries.iter().map(|e| e.name.clone()).collect());
+    if target.inherits_system {
+        let names: Vec<String> = open_system()
+            .ok()
+            .flatten()
+            .map_or(Vec::new(), |r| r.list.entries.iter().map(|e| e.name.clone()).collect());
         if !names.is_empty() {
             line = format!(
-                "{} for your own packages; the system has {}: spam --system search TEXT",
+                "{} for your own packages; inherited system repositories ({}) are read-only and updated by root",
                 line,
                 names.join(", ")
             );
@@ -325,22 +454,45 @@ pub fn none_configured(target: &Target) -> String {
     crate::display::line(&line)
 }
 
-/// `spam repo list`.
+/// `spam repo list`. Shows own repositories first, then non-duplicate inherited
+/// system repositories (`(from system)`, issue #11), then any disabled channels
+/// from `/etc/spam/channels.toml` (issue #28).
 pub fn list(target: &Target) -> Result<Answer> {
     let now = fs::now()?;
-    let (repos, loaded) = snapshot(target, now)?;
+    let view = snapshot(target, now)?;
+    let catalog = Catalog::load(target)?;
     let mut rows = Vec::new();
     let mut lines = Vec::new();
-    for (entry, state) in repos.list.entries.iter().zip(&loaded.states) {
-        let (value, human) = match state {
+    for (i, (entry, state)) in view.loaded.entries.iter().zip(&view.loaded.states).enumerate() {
+        let inherited = view.is_inherited(i);
+        let (mut value, mut human) = match state {
             Ok(state) => row(entry, state, now),
-            Err(why) => damaged_row(entry, &repos.damaged(entry, why)),
+            Err(why) => damaged_row(entry, &view.damaged(i, why)),
         };
+        if let Json::Object(fields) = &mut value {
+            fields.insert("inherited".to_string(), Json::Bool(inherited));
+        }
+        if inherited {
+            human.push_str(" (from system)");
+        }
         rows.push(value);
         lines.push(human);
     }
+    if let Some(cat) = &catalog {
+        for ch in &cat.channels {
+            if view.loaded.entries.iter().any(|e| e.name == ch.name) {
+                continue;
+            }
+            let (value, human) = disabled_row(ch);
+            rows.push(value);
+            lines.push(human);
+        }
+    }
     if lines.is_empty() {
-        lines.push(format!("{} (add one with spam repo add NAME DIRECTORY --root-sha256 HEX)", none_configured(target)));
+        lines.push(format!(
+            "{} (add one with spam repo add NAME DIRECTORY --root-sha256 HEX)",
+            none_configured(target)
+        ));
     }
     Ok((Json::Array(rows), lines.join("\n")))
 }
@@ -372,16 +524,135 @@ pub fn add(
     root_sha256: &[u8; 32],
     hook: Hook,
 ) -> Result<Answer> {
+    add_inner(target, name, url, mirrors, ca, root_sha256, None, None, hook)
+}
+
+/// `spam repo enable NAME` (issue #28): enable a channel from the channel
+/// catalog (`/etc/spam/channels.toml`), inserting it into the scope's
+/// repository list at its fixed catalog priority position so catalog channels
+/// always take priority in catalog order regardless of enable order.
+pub fn enable(target: &Target, name: &str, hook: Hook) -> Result<Answer> {
     if store::reader(target.policy()) {
         return Err(Error::Permission(
             "the system scope's repositories can only be changed by root".to_string(),
         ));
     }
+    let catalog = match Catalog::load(target)? {
+        Some(cat) => cat,
+        None if target.explicit_root => {
+            return Err(repos::error(
+                "not-found",
+                "--root does not read /etc/spam/channels.toml; add repositories explicitly with spam repo add"
+                    .to_string(),
+            ))
+        }
+        None => {
+            return Err(repos::error(
+                "not-found",
+                "no channel catalog is configured (missing /etc/spam/channels.toml); add repositories explicitly with spam repo add"
+                    .to_string(),
+            ))
+        }
+    };
+    let ch = catalog.find(name).ok_or_else(|| {
+        repos::error(
+            "not-found",
+            format!("unknown channel {} (available channels: {})", name, catalog.names().join(", ")),
+        )
+    })?;
+    let ca_file = match &ch.ca {
+        Some(path) => {
+            let resolved = channels::Catalog::resolve_ca_path(path, target.sysroot.as_deref());
+            Some(crate::cli::read_ca(&resolved)?)
+        }
+        None => None,
+    };
+    add_inner(
+        target,
+        &ch.name,
+        &ch.url,
+        &ch.mirrors,
+        ca_file.as_ref(),
+        &ch.root_sha256,
+        Some(&catalog),
+        ch.warning.as_deref(),
+        hook,
+    )
+}
+
+/// `spam repo disable NAME` (issue #28): disable a catalog channel in this
+/// scope while keeping its trusted state as retained (preserving rollback
+/// protection if it is enabled again later).
+pub fn disable(target: &Target, name: &str, hook: Hook) -> Result<Answer> {
+    if store::reader(target.policy()) {
+        return Err(Error::Permission(
+            "the system scope's repositories can only be changed by root".to_string(),
+        ));
+    }
+    let catalog = match Catalog::load(target)? {
+        Some(cat) => cat,
+        None if target.explicit_root => {
+            return Err(repos::error(
+                "not-found",
+                format!(
+                    "--root does not read /etc/spam/channels.toml; use spam repo remove {} to remove a repository",
+                    name
+                ),
+            ))
+        }
+        None => {
+            return Err(repos::error(
+                "not-found",
+                format!(
+                    "no channel catalog is configured (missing /etc/spam/channels.toml); use spam repo remove {} to remove a repository",
+                    name
+                ),
+            ))
+        }
+    };
+    if catalog.find(name).is_none() {
+        return Err(repos::error(
+            "not-found",
+            format!(
+                "{} is not a catalog channel (available channels: {}; use spam repo remove {} for manually added repositories)",
+                name,
+                catalog.names().join(", "),
+                name
+            ),
+        ));
+    }
+    remove_inner(target, name, true, hook)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_inner(
+    target: &Target,
+    name: &str,
+    url: &str,
+    mirrors: &[String],
+    ca: Option<&CaFile>,
+    root_sha256: &[u8; 32],
+    catalog: Option<&Catalog>,
+    channel_warning: Option<&str>,
+    hook: Hook,
+) -> Result<Answer> {
+    if store::reader(target.policy()) {
+        return Err(Error::Permission(
+            "the system scope's repositories can only be changed by root".to_string(),
+        ));
+    }
+    let already = || {
+        if catalog.is_some() {
+            repos::error("exists", format!("channel {} is already enabled", name))
+        } else {
+            exists(name)
+        }
+    };
     // A name already configured is refused before the repository is read
     // (checked again under the lock below).
     let before = reader(target)?;
     if before.list.find(name).is_some() {
-        return Err(exists(name));
+        return Err(already());
     }
     // A removed repository of this name and root fingerprint resumes from its
     // retained trusted state, so its rollback protection is kept (owners'
@@ -473,7 +744,7 @@ pub fn add(
     hook("locked")?;
     let mut repos = Repos::open(&root, &target.shown_state(), target.policy(), true)?;
     if repos.list.find(name).is_some() {
-        return Err(exists(name));
+        return Err(already());
     }
     let at = repos.list.retained_for(name, root_sha256);
     if at.map(|i| &repos.list.retained[i]) != kept.as_ref() {
@@ -516,7 +787,10 @@ pub fn add(
     // before the state is written, so a refusal leaves nothing behind.
     let list = |entry: &Entry| {
         let mut next = repos.list.clone();
-        next.entries.push(entry.clone());
+        let pos = catalog
+            .map(|cat| cat.insert_index(&next.entries, name))
+            .unwrap_or(next.entries.len());
+        next.entries.insert(pos, entry.clone());
         if let Some(i) = at {
             next.retained.remove(i);
         }
@@ -542,24 +816,29 @@ pub fn add(
     for w in skipped.iter().chain(&refused) {
         lines.push(crate::display::line(&format!("warning: {}", w)));
     }
+    if let Some(cw) = channel_warning {
+        lines.push(crate::display::line(&format!("warning: {}", cw)));
+    }
     lines.push(crate::display::line(&format!(
-        "repository added{}: {}",
+        "{}{}: {}",
+        if catalog.is_some() { "channel enabled" } else { "repository added" },
         if resumed { " (resumed from its retained trusted state; its rollback protection is kept)" } else { "" },
         human
     )));
-    Ok((
-        database::object(&[
-            ("ok", Json::Bool(true)),
-            ("changed", Json::Bool(true)),
-            ("repository", value),
-            ("resumed", Json::Bool(resumed)),
-            ("warning", warning.as_deref().map_or(Json::Null, text)),
-            ("ca_skipped", Json::Array(skipped.iter().map(|s| text(s)).collect())),
-            ("tls_warnings", Json::Array(refused.iter().map(|s| text(s)).collect())),
-            ("scope", text(target.kind.text())),
-        ]),
-        lines.join("\n"),
-    ))
+    let mut fields = alloc::vec![
+        ("ok", Json::Bool(true)),
+        ("changed", Json::Bool(true)),
+        ("repository", value),
+        ("resumed", Json::Bool(resumed)),
+        ("warning", warning.as_deref().map_or(Json::Null, text)),
+        ("ca_skipped", Json::Array(skipped.iter().map(|s| text(s)).collect())),
+        ("tls_warnings", Json::Array(refused.iter().map(|s| text(s)).collect())),
+        ("scope", text(target.kind.text())),
+    ];
+    if catalog.is_some() {
+        fields.push(("channel_warning", channel_warning.map_or(Json::Null, text)));
+    }
+    Ok((database::object(&fields), lines.join("\n")))
 }
 
 /// `spam repo remove NAME`: drop it from the list and keep its trusted state as
@@ -576,10 +855,28 @@ pub fn remove(target: &Target, name: &str, forget: bool, hook: Hook) -> Result<A
     if forget {
         return forget_repository(target, name, hook);
     }
-    let (root, _lock) = writer(target, false)?.ok_or_else(|| missing(name))?;
+    remove_inner(target, name, false, hook)
+}
+
+fn remove_inner(target: &Target, name: &str, channel: bool, hook: Hook) -> Result<Answer> {
+    let not_found = || -> Result<Error> {
+        if inherited_has(target, name)? {
+            return Ok(inherited_refused(name, if channel { "disabled" } else { "removed" }));
+        }
+        Ok(if channel {
+            repos::error("not-found", format!("channel {} is not enabled", name))
+        } else {
+            missing(name)
+        })
+    };
+    let Some((root, _lock)) = writer(target, false)? else {
+        return Err(not_found()?);
+    };
     hook("locked")?;
     let mut repos = Repos::open(&root, &target.shown_state(), target.policy(), false)?;
-    let at = repos.list.find(name).ok_or_else(|| missing(name))?;
+    let Some(at) = repos.list.find(name) else {
+        return Err(not_found()?);
+    };
     let mut next = repos.list.clone();
     let gone = next.entries.remove(at);
     // Only a state that can be used is kept: a damaged one protects nothing,
@@ -603,19 +900,29 @@ pub fn remove(target: &Target, name: &str, forget: bool, hook: Hook) -> Result<A
         // The removal is committed; a failure here leaves only the file behind.
         repos.remove_ca(ca, hook).map_err(repos::cleanup_failed)?;
     }
-    let mut human = match &unusable {
-        None => format!(
+    let mut human = match (&unusable, channel) {
+        (None, true) => format!(
+            "channel {} disabled; packages installed from it stay installed. Its trusted metadata state is kept: spam repo enable {} resumes from it, so its rollback protection is not forgotten",
+            name, name
+        ),
+        (None, false) => format!(
             "repository {} removed; packages installed from it stay installed. Its trusted metadata state is kept: repo add of {} with the same root fingerprint (--root-sha256) resumes from it, so its rollback protection is not forgotten",
             name, name
         ),
-        Some(why) => format!(
+        (Some(why), true) => format!(
+            "channel {} disabled; packages installed from it stay installed. Its trusted metadata state ({}) cannot be used ({}), so nothing is kept: enabling it again starts fresh and trusts any unexpired release its directory then serves, even an older one",
+            name,
+            repos.shown(&gone.state),
+            why
+        ),
+        (Some(why), false) => format!(
             "repository {} removed; packages installed from it stay installed. Its trusted metadata state ({}) cannot be used ({}), so nothing is kept: adding it again starts fresh and trusts any unexpired release its directory then serves, even an older one",
             name,
             repos.shown(&gone.state),
             why
         ),
     };
-    if gone.ca.is_some() {
+    if gone.ca.is_some() && !channel {
         human.push_str("; its stored CA file is deleted: repo add of it needs --ca FILE again");
     }
     if let Some(d) = &dropped {
@@ -645,10 +952,21 @@ pub fn remove(target: &Target, name: &str, forget: bool, hook: Hook) -> Result<A
 /// rules. Checkpoints: `locked`, `repo-list-written`, `before-commit`,
 /// `committed`, `commit-synced`.
 pub fn set_mirrors(target: &Target, name: &str, given: &[String], hook: Hook) -> Result<Answer> {
-    let (root, _lock) = writer(target, false)?.ok_or_else(|| missing(name))?;
+    let not_found = || -> Result<Error> {
+        Ok(if inherited_has(target, name)? {
+            inherited_refused(name, "changed")
+        } else {
+            missing(name)
+        })
+    };
+    let Some((root, _lock)) = writer(target, false)? else {
+        return Err(not_found()?);
+    };
     hook("locked")?;
     let mut repos = Repos::open(&root, &target.shown_state(), target.policy(), false)?;
-    let at = repos.list.find(name).ok_or_else(|| missing(name))?;
+    let Some(at) = repos.list.find(name) else {
+        return Err(not_found()?);
+    };
     let mirrors = repo_config::mirrors(&repos.list.entries[at].url, given).map_err(|r| {
         repos::error("invalid", format!("the mirrors of repository {} were not changed: {}", name, r.message()))
     })?;
@@ -696,10 +1014,21 @@ pub fn set_mirrors(target: &Target, name: &str, given: &[String], hook: Hook) ->
 /// `repo-list-written`, `before-commit`, `committed`, `commit-synced`,
 /// `repo-ca-removed`.
 pub fn set_ca(target: &Target, name: &str, ca: &CaFile, hook: Hook) -> Result<Answer> {
-    let (root, _lock) = writer(target, false)?.ok_or_else(|| missing(name))?;
+    let not_found = || -> Result<Error> {
+        Ok(if inherited_has(target, name)? {
+            inherited_refused(name, "changed")
+        } else {
+            missing(name)
+        })
+    };
+    let Some((root, _lock)) = writer(target, false)? else {
+        return Err(not_found()?);
+    };
     hook("locked")?;
     let mut repos = Repos::open(&root, &target.shown_state(), target.policy(), false)?;
-    let at = repos.list.find(name).ok_or_else(|| missing(name))?;
+    let Some(at) = repos.list.find(name) else {
+        return Err(not_found()?);
+    };
     let old = repos.list.entries[at].clone();
     if !repo_config::is_https(&old.url) {
         return Err(repos::error(
@@ -753,13 +1082,18 @@ pub fn set_ca(target: &Target, name: &str, ca: &CaFile, hook: Hook) -> Result<An
 /// `repo-list-written`, `before-commit`, `committed`, `commit-synced`, then one
 /// `repo-state-removed` per deleted state.
 fn forget_repository(target: &Target, name: &str, hook: Hook) -> Result<Answer> {
-    let unknown = || {
-        repos::error(
+    let unknown = || -> Result<Error> {
+        if inherited_has(target, name)? {
+            return Ok(inherited_refused(name, "removed"));
+        }
+        Ok(repos::error(
             "not-found",
             format!("no repository named {} is configured or remembered", name),
-        )
+        ))
     };
-    let (root, _lock) = writer(target, false)?.ok_or_else(unknown)?;
+    let Some((root, _lock)) = writer(target, false)? else {
+        return Err(unknown()?);
+    };
     hook("locked")?;
     let mut repos = Repos::open(&root, &target.shown_state(), target.policy(), false)?;
     let mut next = repos.list.clone();
@@ -775,7 +1109,7 @@ fn forget_repository(target: &Target, name: &str, hook: Hook) -> Result<Answer> 
     next.retained.retain(|r| r.name != name);
     let forgotten = kept - next.retained.len();
     if !removed && forgotten == 0 {
-        return Err(unknown());
+        return Err(unknown()?);
     }
     repos.commit(next, hook)?;
     repos.remove_unnamed(hook).map_err(repos::cleanup_failed)?;
@@ -827,16 +1161,25 @@ fn forget_repository(target: &Target, name: &str, hook: Hook) -> Result<Answer> 
 /// state, `repo-list-written`, `before-commit`, `committed`, `commit-synced`,
 /// one `repo-state-removed` per deleted state.
 pub fn update(target: &Target, name: Option<&str>, hook: Hook) -> Result<(Answer, Option<Error>)> {
+    let not_found = |n: &str| -> Result<Error> {
+        Ok(if inherited_has(target, n)? {
+            inherited_refused(n, "updated")
+        } else {
+            missing(n)
+        })
+    };
     let Some((root, _lock)) = writer(target, false)? else {
         return match name {
-            Some(n) => Err(missing(n)),
+            Some(n) => Err(not_found(n)?),
             None => Ok(((Json::Array(Vec::new()), none_configured(target)), None)),
         };
     };
     hook("locked")?;
     let mut repos = Repos::open(&root, &target.shown_state(), target.policy(), false)?;
     if let Some(n) = name {
-        repos.list.find(n).ok_or_else(|| missing(n))?;
+        if repos.list.find(n).is_none() {
+            return Err(not_found(n)?);
+        }
     }
     if repos.list.entries.is_empty() {
         // A failed post-commit CA deletion can outlive the last repository.
@@ -970,7 +1313,8 @@ fn matches(haystack: &str, needle: &str) -> bool {
 /// scope in list order. A repository that is unavailable now (failed update,
 /// expired, incomplete) is skipped and reported (open question 8 of D-114).
 pub fn search(target: &Target, query: &str) -> Result<Answer> {
-    let (repos, loaded) = snapshot(target, fs::now()?)?;
+    let view = snapshot(target, fs::now()?)?;
+    let loaded = &view.loaded;
     let needle = query.to_lowercase();
     let mut results = Vec::new();
     let mut lines = Vec::new();
@@ -980,7 +1324,7 @@ pub fn search(target: &Target, query: &str) -> Result<Answer> {
         let Some(targets) = loaded.verified(i) else {
             let reason = loaded.reason(i).unwrap_or(MetaError::NoMetadata);
             let message = match &loaded.states[i] {
-                Err(why) => repos.damaged(entry, why),
+                Err(why) => view.damaged(i, why),
                 Ok(_) => repo_config::describe(reason),
             };
             skipped.push(database::object(&[
@@ -1099,14 +1443,15 @@ pub(crate) fn with_recipe<T>(
     target: &Target, spec: &Spec,
     use_recipe: impl FnOnce(&str, &crate::repo_metadata::RecipeTarget, &[u8], crate::recipe_archive::Verified<'_>, &[String]) -> Result<T>,
 ) -> Result<T> {
-    let (repos, loaded) = snapshot(target, fs::now()?)?;
-    let (i, offers, pick) = offer(&loaded, spec)?;
+    let view = snapshot(target, fs::now()?)?;
+    let loaded = &view.loaded;
+    let (i, offers, pick) = offer(loaded, spec)?;
     let t = offers[pick];
     let entry = &loaded.entries[i];
     let recipe = loaded.verified(i)
         .and_then(|targets| targets.recipe_for(&t.name, &t.version, repos::ARCHITECTURE))
         .ok_or_else(|| repos::error("not-found", format!("repository {} has no recipe for {} {}", entry.name, t.name, t.version)))?;
-    let anchors = repos.anchors(entry).map_err(|why| repos::error("invalid", repos.damaged(entry, &why)))?;
+    let anchors = view.anchors(i).map_err(|why| repos::error("invalid", view.damaged(i, &why)))?;
     let mut repo = RepoTransport::open(&entry.url, &entry.mirrors, anchors)
         .map_err(|e| repos::error("unavailable", format!("cannot open repository {}: {:?}", entry.name, e)))?;
     let path = recipe.path();
@@ -1150,8 +1495,9 @@ fn save_recipe(dir: &Fd, output: &str, repository: &str, recipe: &crate::repo_me
 
 /// Repository info for a package that is not installed.
 pub fn info(target: &Target, spec: &Spec) -> Result<Answer> {
-    let (_repos, loaded) = snapshot(target, fs::now()?)?;
-    let (i, offers, pick) = offer(&loaded, spec)?;
+    let view = snapshot(target, fs::now()?)?;
+    let loaded = &view.loaded;
+    let (i, offers, pick) = offer(loaded, spec)?;
     let t = offers[pick];
     let entry = &loaded.entries[i];
     let recipe = loaded.verified(i).and_then(|targets| targets.recipe_for(&t.name, &t.version, repos::ARCHITECTURE));
@@ -1286,7 +1632,8 @@ fn gone_from(targets: &Targets, record: &database::Record, repository: &str, pro
 /// offers that name and version. A repository that is not configured any more,
 /// unavailable or damaged is not judged (nothing is known about it).
 pub fn gone(target: &Target, db: &Database) -> Result<Vec<Gone>> {
-    let (_repos, loaded) = snapshot(target, fs::now()?)?;
+    let view = snapshot(target, fs::now()?)?;
+    let loaded = &view.loaded;
     let mut out = Vec::new();
     for record in &db.packages {
         let Some(repository) = &record.repository else {
@@ -1339,9 +1686,10 @@ pub fn installed_gone(target: &Target, name: &str, version: &str, repository: &s
     let Ok(now) = fs::now() else {
         return Ok(None);
     };
-    let Ok((_repos, loaded)) = snapshot(target, now) else {
+    let Ok(view) = snapshot(target, now) else {
         return Ok(None);
     };
+    let loaded = &view.loaded;
     let Some(i) = loaded.entries.iter().position(|e| e.name == repository) else {
         return Ok(None);
     };
@@ -1431,11 +1779,11 @@ pub struct Health {
     pub ca_damage: bool,
 }
 
-/// Every configured repository in list order, from the stored state only:
-/// nothing is fetched.
+/// Every configured repository of this scope in list order, from the stored
+/// state only: nothing is fetched.
 pub fn health(target: &Target) -> Result<Vec<Health>> {
     let now = fs::now()?;
-    let (repos, loaded) = snapshot(target, now)?;
+    let (repos, loaded) = own_snapshot(target, now)?;
     let mut out = Vec::new();
     for (i, (entry, state)) in repos.list.entries.iter().zip(&loaded.states).enumerate() {
         let (problem, ca_damage) = match state {

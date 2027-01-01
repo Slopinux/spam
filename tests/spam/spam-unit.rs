@@ -89,6 +89,8 @@ mod completion_cases;
 mod cache_clean_cases;
 #[path = "config-cases.rs"]
 mod config_cases;
+#[path = "channels-cases.rs"]
+mod channels_cases;
 
 struct Checks {
     run: u32,
@@ -133,6 +135,7 @@ fn spam_unit(_args: sloplibc::args::Args) -> i32 {
     completion_cases::run(&mut c);
     cache_clean_cases::run(&mut c);
     config_cases::run(&mut c);
+    channels_cases::run(&mut c);
     json_cases(&mut c);
     toml_cases(&mut c);
     version_cases(&mut c);

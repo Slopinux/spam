@@ -768,3 +768,91 @@ pub fn versions(state: &TrustedState) -> [(&'static str, u64); 4] {
         ("targets", state.floor(Role::Targets).version),
     ]
 }
+
+/// Repositories visible to a command: the scope's own repositories first,
+/// followed by any non-duplicate repositories inherited read-only from the
+/// system scope (for a user scope without `--root`; issue #11).
+///
+/// Each position in `loaded.entries` is tracked in `inherited` so CA file
+/// loading (`anchors`) and damage messages (`damaged`) always use the owning
+/// `Repos` (`own` vs `system`).
+pub struct View {
+    pub own: Repos,
+    pub system: Option<Repos>,
+    pub loaded: Loaded,
+    pub inherited: Vec<bool>,
+}
+
+impl View {
+    /// Merge `own` and optional `system` repositories at `now`. Own
+    /// repositories come first; any system repository whose name is already
+    /// configured in `own` is shadowed by `own`.
+    pub fn new(own: Repos, system: Option<Repos>, now: u64) -> View {
+        let mut entries = Vec::new();
+        let mut states = Vec::new();
+        let mut inherited = Vec::new();
+        for entry in &own.list.entries {
+            entries.push(entry.clone());
+            states.push(own.load_state(entry));
+            inherited.push(false);
+        }
+        if let Some(sys) = &system {
+            for entry in &sys.list.entries {
+                if own.list.find(&entry.name).is_some() {
+                    continue;
+                }
+                entries.push(entry.clone());
+                states.push(sys.load_state(entry));
+                inherited.push(true);
+            }
+        }
+        View {
+            own,
+            system,
+            loaded: Loaded { entries, states, now },
+            inherited,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.loaded.entries.is_empty()
+    }
+
+    pub fn is_inherited(&self, pos: usize) -> bool {
+        self.inherited.get(pos).copied().unwrap_or(false)
+    }
+
+    pub fn has_missing(&self) -> bool {
+        self.loaded
+            .states
+            .iter()
+            .any(|s| s.as_ref().err().is_some_and(Damage::missing))
+    }
+
+    fn owner_of(&self, pos: usize) -> &Repos {
+        if self.is_inherited(pos) {
+            self.system.as_ref().unwrap_or(&self.own)
+        } else {
+            &self.own
+        }
+    }
+
+    /// Load the CA certificates for the repository at `pos` from its owning
+    /// scope's `repositories/` directory.
+    pub fn anchors(&self, pos: usize) -> core::result::Result<Option<Rc<TrustAnchors>>, Damage> {
+        let entry = self
+            .loaded
+            .entries
+            .get(pos)
+            .ok_or_else(|| Damage::ca("invalid repository position".to_string()))?;
+        self.owner_of(pos).anchors(entry)
+    }
+
+    /// Damage message naming the owning scope's state or CA file for `pos`.
+    pub fn damaged(&self, pos: usize, damage: &Damage) -> String {
+        match self.loaded.entries.get(pos) {
+            Some(entry) => self.owner_of(pos).damaged(entry, damage),
+            None => damage.why.clone(),
+        }
+    }
+}

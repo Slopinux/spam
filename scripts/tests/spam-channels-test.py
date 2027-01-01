@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""Integration tests for issue #11 (user scope inherits system repositories
+read-only) and issue #28 (`spam repo enable` / `spam repo disable` from
+`/etc/spam/channels.toml` with fixed catalog priority order).
+
+Uses `spam-fault` with `SPAM_TEST_CHANNELS`, `SPAM_TEST_SYSTEM_STATE`, and
+`HOME` inside `BUILD/test/spam-channels` so the host's `/etc` and `/var` are
+never touched; also tests real `spam` with `--root` to verify `--root` stays
+independent of both `/etc/spam/channels.toml` and `/var/lib/spam`.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+from runpy import run_path
+import shutil
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[2]
+build = Path(os.environ.get("BUILD", root / "build")).resolve()
+cli = build / "bin/spam"
+fault = build / "bin/spam-fault"
+fixture = build / "bin/spam-core-fixture"
+scratch = build / "test/spam-channels"
+if scratch.exists():
+    shutil.rmtree(scratch)
+scratch.mkdir(parents=True, mode=0o700)
+
+helpers = run_path(str(root / "scripts/tests/spam-repo-test.py"))
+key = scratch / "publisher.pub"
+key.write_bytes(subprocess.run([fixture, "key"], capture_output=True, timeout=30, check=True).stdout)
+suite = helpers["Suite"]({"scratch": scratch, "build": build, "fixture": fixture, "key": key})
+
+checks = 0
+
+
+def snapshot(path):
+    if not path.exists():
+        return None
+    out = []
+    for p in sorted([path, *path.rglob("*")]):
+        st = p.lstat()
+        h = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() and not p.is_symlink() else ""
+        out.append((str(p.relative_to(path)), st.st_mode, st.st_uid, st.st_size, h))
+    return out
+
+
+def run(args, *, env, status=0, executable=fault):
+    global checks
+    cmd = [str(executable), *map(str, args)]
+    r = subprocess.run(cmd, cwd=scratch, env=env, capture_output=True, timeout=60)
+    checks += 1
+    assert status is None or r.returncode == status, (cmd, r.returncode, r.stdout, r.stderr)
+    return r
+
+
+def value(args, *, env, status=0, executable=fault):
+    r = run([*args, "--json"], env=env, status=status, executable=executable)
+    return json.loads(r.stdout)
+
+
+def error(args, *, env, status=1, executable=fault):
+    r = run([*args, "--json"], env=env, status=status, executable=executable)
+    assert r.stdout == b"", (args, r.stdout, r.stderr)
+    return json.loads(r.stderr.decode().strip().splitlines()[-1])["error"]
+
+
+# Build four signed local repositories: core, extra, community, dev, plus custom.
+pkg_core_only = suite.archive("coreonly", "1.0.0")
+pkg_core_v2 = suite.archive("coreonly", "2.0.0")
+pkg_shared_core = suite.archive("shared", "1.0.0")
+pkg_shared_extra = suite.archive("shared", "2.0.0")
+pkg_shared_comm = suite.archive("shared", "3.0.0")
+pkg_shared_dev = suite.archive("shared", "4.0.0")
+pkg_shared_user = suite.archive("shared", "9.0.0")
+pkg_extra_only = suite.archive("extraonly", "1.0.0")
+pkg_dev_only = suite.archive("devonly", "1.0.0")
+pkg_user_only = suite.archive("useronly", "1.0.0")
+
+repos_dir = scratch / "repos"
+repos_dir.mkdir(mode=0o755)
+d_core = suite.publish(
+    repos_dir / "core", "core", roots=[suite.root()], version=1,
+    packages=[(pkg_core_only, "p/coreonly-1.0.0.slpkg"), (pkg_shared_core, "p/shared-1.0.0.slpkg")],
+)["1"]
+d_extra = suite.publish(
+    repos_dir / "extra", "extra", roots=[suite.root()], version=1,
+    packages=[(pkg_extra_only, "p/extraonly-1.0.0.slpkg"), (pkg_shared_extra, "p/shared-2.0.0.slpkg")],
+)["1"]
+d_comm = suite.publish(
+    repos_dir / "community", "community", roots=[suite.root()], version=1,
+    packages=[(pkg_shared_comm, "p/shared-3.0.0.slpkg")],
+)["1"]
+d_dev = suite.publish(
+    repos_dir / "dev", "dev", roots=[suite.root()], version=1,
+    packages=[(pkg_dev_only, "p/devonly-1.0.0.slpkg"), (pkg_shared_dev, "p/shared-4.0.0.slpkg")],
+)["1"]
+d_custom = suite.publish(
+    repos_dir / "custom", "custom", roots=[suite.root()], version=1,
+    packages=[(pkg_user_only, "p/useronly-1.0.0.slpkg"), (pkg_shared_user, "p/shared-9.0.0.slpkg")],
+)["1"]
+
+etc_dir = scratch / "etc/spam"
+etc_dir.mkdir(parents=True, mode=0o755)
+catalog_path = etc_dir / "channels.toml"
+CATALOG_TEXT = f'''order = ["core", "extra", "community", "dev"]
+
+[core]
+url = "{repos_dir / "core"}"
+root_sha256 = "{d_core}"
+description = "Core base packages"
+
+[extra]
+url = "{repos_dir / "extra"}"
+root_sha256 = "{d_extra}"
+description = "Extra official packages"
+
+[community]
+url = "{repos_dir / "community"}"
+root_sha256 = "{d_comm}"
+description = "Community packages"
+warning = "community packages receive less review than core and extra"
+
+[dev]
+url = "{repos_dir / "dev"}"
+root_sha256 = "{d_dev}"
+description = "Development channel"
+warning = "dev is a testing channel; packages may be unstable"
+'''
+catalog_path.write_text(CATALOG_TEXT)
+catalog_path.chmod(0o644)
+
+
+def make_env(home, sys_state, channels=catalog_path):
+    e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
+    if channels is not None:
+        e["SPAM_TEST_CHANNELS"] = str(channels)
+    if sys_state is not None:
+        e["SPAM_TEST_SYSTEM_STATE"] = str(sys_state)
+    return e
+
+
+def test_channels_priority_and_lifecycle():
+    """Issue #28: repo enable/disable, fixed priority order, warnings, retained state."""
+    home = scratch / "home-ch"
+    home.mkdir(mode=0o700)
+    empty_sys = scratch / "sys-empty"  # does not exist
+    env = make_env(home, empty_sys)
+
+    # Before enabling anything, repo list shows all four catalog channels disabled.
+    listed = value(["--user", "repo", "list"], env=env)
+    assert [(r["name"], r["status"], r["inherited"]) for r in listed] == [
+        ("core", "disabled", False),
+        ("extra", "disabled", False),
+        ("community", "disabled", False),
+        ("dev", "disabled", False),
+    ], listed
+    human = run(["--user", "repo", "list"], env=env).stdout.decode()
+    assert "disabled" in human and "spam repo enable extra" in human, human
+
+    # Completion offers all four disabled channels for `repo enable`.
+    comp = run(["completion", "--user", "repo", "enable", ""], env=env).stdout.decode().splitlines()
+    assert comp == ["community", "core", "dev", "extra"], comp
+
+    # Enable dev FIRST -> emits dev warning.
+    en_dev = value(["--user", "repo", "enable", "dev"], env=env)
+    assert en_dev["ok"] and en_dev["changed"] and not en_dev["resumed"], en_dev
+    assert "testing channel" in (en_dev["channel_warning"] or ""), en_dev
+    # Human output also prints the warning.
+    home_h = scratch / "home-ch-human"
+    home_h.mkdir(mode=0o700)
+    out_h = run(["--user", "repo", "enable", "dev"], env=make_env(home_h, empty_sys)).stdout.decode()
+    assert "warning: dev is a testing channel" in out_h and "channel enabled:" in out_h, out_h
+
+    # Now enable extra AFTER dev -> extra MUST appear BEFORE dev in priority order!
+    en_extra = value(["--user", "repo", "enable", "extra"], env=env)
+    assert en_extra["ok"] and en_extra["channel_warning"] is None, en_extra
+    listed = value(["--user", "repo", "list"], env=env)
+    enabled_names = [r["name"] for r in listed if r["status"] == "ok"]
+    assert enabled_names == ["extra", "dev"], listed
+    disabled_names = [r["name"] for r in listed if r["status"] == "disabled"]
+    assert disabled_names == ["core", "community"], listed
+
+    # Installing `shared` MUST pick extra's 2.0.0, NOT dev's 4.0.0 (fixed priority order).
+    inst = value(["--user", "install", "shared"], env=env)
+    assert inst["ok"] and inst["changed"], inst
+    info = value(["--user", "info", "shared"], env=env)
+    assert info["version"] == "2.0.0" and info["repository"] == "extra", info
+
+    # Enable community (emits warning) and core -> order becomes [core, extra, community, dev].
+    en_comm = value(["--user", "repo", "enable", "community"], env=env)
+    assert "less review" in (en_comm["channel_warning"] or ""), en_comm
+    en_core = value(["--user", "repo", "enable", "core"], env=env)
+    assert en_core["channel_warning"] is None, en_core
+    listed = value(["--user", "repo", "list"], env=env)
+    assert [r["name"] for r in listed] == ["core", "extra", "community", "dev"], listed
+    assert all(r["status"] == "ok" for r in listed), listed
+
+    # Already enabled -> exists error.
+    e = error(["--user", "repo", "enable", "extra"], env=env)
+    assert e["code"] == "exists" and "already enabled" in e["message"], e
+
+    # Unknown channel -> not-found listing available channels.
+    e = error(["--user", "repo", "enable", "bogus"], env=env)
+    assert e["code"] == "not-found" and "core, extra, community, dev" in e["message"], e
+
+    # Disable dev -> retains trusted state; re-enabling resumes from retained state!
+    dis = value(["--user", "repo", "disable", "dev"], env=env)
+    assert dis["ok"] and dis["changed"] and dis["retained"], dis
+    listed = value(["--user", "repo", "list"], env=env)
+    assert [(r["name"], r["status"]) for r in listed] == [
+        ("core", "ok"), ("extra", "ok"), ("community", "ok"), ("dev", "disabled"),
+    ], listed
+    comp = run(["completion", "--user", "repo", "enable", ""], env=env).stdout.decode().splitlines()
+    assert comp == ["dev"], comp
+    en_dev2 = value(["--user", "repo", "enable", "dev"], env=env)
+    assert en_dev2["ok"] and en_dev2["resumed"], en_dev2
+
+    # Disabling a non-catalog repo refuses and points to `repo remove`.
+    value(["--user", "repo", "add", "custom", str(repos_dir / "custom"), "--root-sha256", d_custom], env=env)
+    e = error(["--user", "repo", "disable", "custom"], env=env)
+    assert e["code"] == "not-found" and "spam repo remove custom" in e["message"], e
+
+    # Disable twice -> not-found.
+    value(["--user", "repo", "disable", "dev"], env=env)
+    e = error(["--user", "repo", "disable", "dev"], env=env)
+    assert e["code"] == "not-found" and "not enabled" in e["message"], e
+
+    # --root ignores channels.toml completely (real `spam` binary too).
+    isolated = scratch / "isolated-root"
+    e = error(["--root", str(isolated), "repo", "enable", "core"], env=env, executable=cli)
+    assert e["code"] == "not-found" and "--root" in e["message"], e
+    e = error(["--root", str(isolated), "repo", "disable", "core"], env=env, executable=cli)
+    assert e["code"] == "not-found" and "--root" in e["message"], e
+    assert value(["--root", str(isolated), "repo", "list"], env=env, executable=cli) == []
+
+
+def test_channels_security():
+    """Refuse untrusted/malformed channels.toml files."""
+    home = scratch / "home-sec"
+    home.mkdir(mode=0o700)
+    sec_dir = scratch / "sec-etc"
+    sec_dir.mkdir(mode=0o755)
+    empty_sys = scratch / "sys-empty"
+
+    # Symlink refused.
+    link = sec_dir / "link.toml"
+    link.symlink_to(catalog_path)
+    e = error(["--user", "repo", "list"], env=make_env(home, empty_sys, link))
+    assert e["code"] == "invalid" and "symbolic link" in e["message"], e
+
+    # World-writable file refused.
+    ww = sec_dir / "ww.toml"
+    ww.write_text(CATALOG_TEXT)
+    ww.chmod(0o666)
+    e = error(["--user", "repo", "enable", "core"], env=make_env(home, empty_sys, ww))
+    assert e["code"] == "invalid" and "not writable by group or others" in e["message"], e
+
+    # Hard-linked file refused.
+    hl1 = sec_dir / "hl1.toml"
+    hl2 = sec_dir / "hl2.toml"
+    hl1.write_text(CATALOG_TEXT)
+    hl1.chmod(0o644)
+    os.link(hl1, hl2)
+    e = error(["--user", "repo", "list"], env=make_env(home, empty_sys, hl1))
+    assert e["code"] == "invalid" and "hard link" in e["message"], e
+
+    # Malformed TOML refused with line number.
+    bad = sec_dir / "bad.toml"
+    bad.write_text("order = ['core']\n[core]\nurl = '/srv/x'\nroot_sha256 = 'bad'\n")
+    bad.chmod(0o644)
+    e = error(["--user", "repo", "list"], env=make_env(home, empty_sys, bad))
+    assert e["code"] == "invalid" and ":4:" in e["message"], e
+
+
+def test_user_inherits_system_repos():
+    """Issue #11: user scope sees system repositories read-only after its own."""
+    sys_state = scratch / "sys-state"
+    # Populate the simulated system scope with `core`.
+    value(
+        ["--user", "--root", str(sys_state), "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core],
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch)},
+    )
+    sys_before = snapshot(sys_state)
+
+    # Brand-new user with NO ~/.local/share/spam directory at all!
+    home = scratch / "home-user"
+    home.mkdir(mode=0o700)
+    env = make_env(home, sys_state)
+
+    # 1. `repo list` shows inherited `core` plus disabled catalog channels (`extra`, `community`, `dev`).
+    listed = value(["--user", "repo", "list"], env=env)
+    assert [(r["name"], r["status"], r["inherited"]) for r in listed] == [
+        ("core", "ok", True),
+        ("extra", "disabled", False),
+        ("community", "disabled", False),
+        ("dev", "disabled", False),
+    ], listed
+    human = run(["--user", "repo", "list"], env=env).stdout.decode()
+    assert "(from system)" in human, human
+
+    # 2. `search` and `info` find packages in inherited `core`.
+    found = value(["--user", "search", "coreonly"], env=env)
+    assert len(found["results"]) == 1 and found["results"][0]["repository"] == "core", found
+    info = value(["--user", "info", "coreonly"], env=env)
+    assert info["version"] == "1.0.0" and info["repository"] == "core" and not info["installed"], info
+
+    # 3. `install` works for a brand-new user (no ~/.local/share/spam yet!), installing into user scope.
+    inst = value(["--user", "install", "coreonly"], env=env)
+    assert inst["ok"] and inst["changed"] and inst["scope"] == "user", inst
+    assert (home / ".local/bin/coreonly").is_symlink()
+    assert snapshot(sys_state) == sys_before, "user install modified system state!"
+
+    # 4. Mutating an inherited system repo is refused with a clear permission error.
+    for cmd in (
+        ["--user", "update", "core"],
+        ["--user", "repo", "update", "core"],
+        ["--user", "repo", "remove", "core"],
+        ["--user", "repo", "remove", "--forget", "core"],
+        ["--user", "repo", "disable", "core"],
+        ["--user", "repo", "set-mirrors", "core"],
+    ):
+        e = error(cmd, env=env)
+        assert e["code"] == "permission" and "inherited from the system scope" in e["message"], (cmd, e)
+
+    # `spam update` (no args) with no own repos succeeds with a clear message and touches nothing.
+    up_text = run(["--user", "update"], env=env).stdout.decode()
+    assert "inherited system repositories (core) are read-only" in up_text, up_text
+    assert snapshot(sys_state) == sys_before
+
+    # 5. `spam import` works for a second brand-new user inheriting system `core`.
+    home_imp = scratch / "home-import"
+    home_imp.mkdir(mode=0o700)
+    exp = scratch / "export.txt"
+    exp.write_text("# spam export 1\ncoreonly@1.0.0\n")
+    imp = value(["--user", "import", str(exp)], env=make_env(home_imp, sys_state))
+    assert imp["ok"] and imp["changed"], imp
+    assert (home_imp / ".local/bin/coreonly").is_symlink()
+
+    # 6. User adds own repo `custom` -> checked BEFORE inherited `core`.
+    value(["--user", "repo", "add", "custom", str(repos_dir / "custom"), "--root-sha256", d_custom], env=env)
+    listed = value(["--user", "repo", "list"], env=env)
+    assert [(r["name"], r["inherited"]) for r in listed[:2]] == [("custom", False), ("core", True)], listed
+    # `shared` exists in both `custom` (9.0.0) and system `core` (1.0.0) -> user's `custom` wins!
+    value(["--user", "install", "shared"], env=env)
+    info = value(["--user", "info", "shared"], env=env)
+    assert info["version"] == "9.0.0" and info["repository"] == "custom", info
+
+    # 7. User enables `extra` in user scope -> can disable own `extra`, still cannot disable system `core`.
+    value(["--user", "repo", "enable", "extra"], env=env)
+    value(["--user", "install", "extraonly"], env=env)
+    value(["--user", "repo", "disable", "extra"], env=env)
+    e = error(["--user", "repo", "disable", "core"], env=env)
+    assert e["code"] == "permission", e
+
+    # 8. User adds own repo also named `core` -> shadows system `core` (no duplicate!).
+    value(["--user", "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core], env=env)
+    listed = value(["--user", "repo", "list"], env=env)
+    core_rows = [r for r in listed if r["name"] == "core"]
+    assert len(core_rows) == 1 and not core_rows[0]["inherited"], core_rows
+    # Removing user's own `core` reveals inherited system `core` again!
+    value(["--user", "repo", "remove", "core"], env=env)
+    listed = value(["--user", "repo", "list"], env=env)
+    core_rows = [r for r in listed if r["name"] == "core"]
+    assert len(core_rows) == 1 and core_rows[0]["inherited"], core_rows
+
+    # 9. `outdated` and `upgrade` see updates made by root to the system `core` repository!
+    suite.publish(
+        repos_dir / "core", "core", version=2,
+        packages=[
+            (pkg_core_only, "p/coreonly-1.0.0.slpkg"),
+            (pkg_core_v2, "p/coreonly-2.0.0.slpkg"),
+            (pkg_shared_core, "p/shared-1.0.0.slpkg"),
+        ],
+    )
+    value(
+        ["--user", "--root", str(sys_state), "update"],
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch)},
+    )
+    sys_after_root_update = snapshot(sys_state)
+    out = value(["--user", "outdated"], env=env)
+    row = next(r for r in out["packages"] if r["name"] == "coreonly")
+    assert row["status"] == "outdated" and row["available"] == "2.0.0", row
+    up = value(["--user", "upgrade", "coreonly"], env=env)
+    assert up["ok"] and up["changed"], up
+    assert value(["--user", "info", "coreonly"], env=env)["version"] == "2.0.0"
+    assert snapshot(sys_state) == sys_after_root_update
+
+    # 10. `spam check` and `spam doctor` pass for user scope.
+    assert value(["--user", "check"], env=env)["ok"]
+    assert value(["--user", "doctor"], env=env)["ok"]
+
+
+def main():
+    test_channels_priority_and_lifecycle()
+    test_channels_security()
+    test_user_inherits_system_repos()
+    print(f"spam-channels: PASS ({checks} commands)")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

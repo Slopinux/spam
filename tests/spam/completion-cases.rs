@@ -66,6 +66,8 @@ fn sample(words: &str) -> Option<Vec<&'static str>> {
         "build" => vec!["build", "/r", "--sign-key", "/k", "--install"],
         "package" => vec!["package", "/r", "--sign-key", "/k"],
         "repo remove" => vec!["repo", "remove", "name"],
+        "repo enable" => vec!["repo", "enable", "extra"],
+        "repo disable" => vec!["repo", "disable", "extra"],
         "repo set-mirrors" => vec!["repo", "set-mirrors", "name"],
         "repo update" => vec!["repo", "update"],
         "key generate" => vec!["key", "generate", "/k"],
@@ -228,6 +230,7 @@ fn fake(kind: Names, scope: &Scope) -> Vec<String> {
         Names::Installed => &["alpha", "alpine", "beta", "beta"],
         Names::Profiles => &["default", "work"],
         Names::Repositories => &["main", "mirror"],
+        Names::Channels => &["community", "dev", "extra"],
     };
     let mut out: Vec<String> = names.iter().map(|s| s.to_string()).collect();
     if kind != Names::Nothing {
@@ -263,8 +266,8 @@ fn positions(c: &mut Checks) {
     c.check(
         offered(&["repo"], "")
             == list(&[
-                "add", "clean", "create", "list", "publish", "remove", "rotate-key", "set-ca", "set-mirrors", "sign",
-                "unpublish", "update",
+                "add", "clean", "create", "disable", "enable", "list", "publish", "remove", "rotate-key", "set-ca",
+                "set-mirrors", "sign", "unpublish", "update",
             ]),
         "completion: repo subcommands",
     );
@@ -286,6 +289,8 @@ fn positions(c: &mut Checks) {
     c.check(offered(&["install", "--key"], "") == list(&[]), "completion: --key names a file");
     c.check(offered(&["install", "--key", "/k"], "") == list(&[]), "completion: after an option value");
     c.check(offered(&["repo", "remove"], "") == list(&["main", "mirror", "scope-d-none-none"]), "completion: repository names");
+    c.check(offered(&["repo", "enable"], "") == list(&["community", "dev", "extra", "scope-d-none-none"]), "completion: channel names for enable");
+    c.check(offered(&["repo", "disable"], "m") == list(&["main", "mirror"]), "completion: repository names for disable");
     c.check(offered(&["update"], "m") == list(&["main", "mirror"]), "completion: update NAME");
     c.check(offered(&["repo", "update"], "ma") == list(&["main"]), "completion: repo update NAME");
     c.check(offered(&["repo", "add"], "") == list(&[]), "completion: repo add names a new repository");
@@ -325,7 +330,7 @@ fn positions(c: &mut Checks) {
         first == list(&["check", "history", "import", "install", "list", "lock", "repo", "rollback", "transaction", "update", "verify"]),
         "completion: the commands for --sysroot",
     );
-    c.check(offered(&["--sysroot", "/mnt", "repo"], "") == list(&["add", "list", "remove", "update"]), "completion: repo for --sysroot");
+    c.check(offered(&["--sysroot", "/mnt", "repo"], "") == list(&["add", "disable", "enable", "list", "remove", "update"]), "completion: repo for --sysroot");
     c.check(offered(&["--sysroot"], "") == list(&[]), "completion: --sysroot names a directory");
     c.check(offered(&["--sysroot", "/mnt", "verify"], "scope") == list(&["scope-d-mnt-none"]), "completion: names of that system");
     c.check(offered(&["--sysroot", "/mnt", "remove"], "") == list(&[]), "completion: nothing for a refused command");

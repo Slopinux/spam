@@ -84,8 +84,11 @@ pub(super) fn run(c: &mut Checks) {
     // Path construction.
     let t = Target::new(Kind::User, None, "default", Some("/home/u")).unwrap();
     c.check(
-        t.state == "/home/u/.local/share/spam" && t.bin.as_deref() == Some("/home/u/.local/bin"),
-        "scope: user default state and ~/.local/bin",
+        t.state == "/home/u/.local/share/spam"
+            && t.bin.as_deref() == Some("/home/u/.local/bin")
+            && t.inherits_system
+            && !t.explicit_root,
+        "scope: user default state, ~/.local/bin, and inherits_system",
     );
     c.check(
         t.shown_profile() == "/home/u/.local/share/spam/profiles/default"

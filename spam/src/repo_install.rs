@@ -18,7 +18,7 @@ use crate::{
     repo_http::{self, Request},
     repo_metadata::{Error as MetaError, Target},
     repo_transport::{archive_source, ArchiveSource},
-    repos::{self, Loaded, Repos},
+    repos::{self, Loaded, View},
     repository::{self, FetchError, LocalDirectory, Selection, Source, Transport},
     resolver::{Package, Requirement, MAX_CANDIDATES},
     store::Hook,
@@ -325,13 +325,13 @@ pub struct Downloads {
 /// read). Progress is drawn as `options` says. `commit`: the install will commit
 /// (a cached archive that fails its check is then deleted and fetched again).
 pub fn fetch_all(
-    repos: &Repos,
-    entries: &[Entry],
+    view: &View,
     cache: &Cache,
     wanted: &[(usize, &Target)],
     options: Downloads,
     commit: bool,
 ) -> Result<Archives> {
+    let entries = &view.loaded.entries;
     let Downloads { progress, hook, warnings } = options;
     let mut total: u64 = 0;
     for (_, target) in wanted {
@@ -386,10 +386,8 @@ pub fn fetch_all(
             let Some(position) = run else {
                 return Ok(None);
             };
-            let entry = entries.get(position).ok_or(Error::Invalid("repository position"))?;
-            repos
-                .anchors(entry)
-                .map_err(|damage| repos::error("unavailable", repos.damaged(entry, &damage)))
+            view.anchors(position)
+                .map_err(|damage| repos::error("unavailable", view.damaged(position, &damage)))
         };
         let mut results = download(&requests, &runs, &mut anchors, &labels, progress, hook)?;
         // After the first failure the other downloads were stopped or never

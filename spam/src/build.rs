@@ -126,6 +126,9 @@ pub struct Request<'a> {
     /// Write refused-certificate warnings of dependency downloads to standard
     /// error (D-120; not with `--json`).
     pub warnings: bool,
+    /// Inherit the system scope's repositories read-only when resolving build
+    /// dependencies (issue #11; false for `--root`).
+    pub inherit_system: bool,
 }
 
 /// A finished `spam build` or `spam package`.
@@ -625,6 +628,8 @@ fn open_state(state: &str) -> Result<Fd> {
         bin: None,
         public: false,
         sysroot: None,
+        inherits_system: false,
+        explicit_root: true,
     };
     store::check_place(&target, &root)?;
     Ok(root)
@@ -693,7 +698,7 @@ fn from_dir(request: &Request, dir: Fd, runner: Runner, hook: Hook, named: bool)
     let plan = if inputs.wants.is_empty() {
         None
     } else {
-        Some(build_deps::resolve(&root, &state, &inputs.recipe, &inputs.wants)?)
+        Some(build_deps::resolve(&root, &state, request.inherit_system, &inputs.recipe, &inputs.wants)?)
     };
     let chosen: Vec<Chosen> = plan.as_ref().map(|p| p.chosen.clone()).unwrap_or_default();
     let digests: Vec<[u8; 32]> = plan.as_ref().map(build_deps::Plan::digests).unwrap_or_default();

@@ -27,7 +27,7 @@ use crate::package;
 use crate::recipe::Recipe;
 use crate::repo_install::{self, Downloads};
 use crate::repo_metadata::Target;
-use crate::repos::{self, Loaded, Repos};
+use crate::repos::{self, Repos, View};
 use crate::resolver::{self, Package, Requirement};
 use crate::sandbox_spec::MAX_INPUTS;
 use crate::store::{self, Hook};
@@ -75,8 +75,7 @@ pub struct Shown {
 /// The resolved dependencies of one build, with the scope lock held.
 pub struct Plan {
     _lock: Fd,
-    repositories: Repos,
-    loaded: Loaded,
+    view: View,
     pub chosen: Vec<Chosen>,
 }
 
@@ -108,22 +107,25 @@ pub fn requirements(recipe: &Recipe) -> Result<Vec<Requirement>> {
 }
 
 /// Resolve `wants` from the repositories of the scope at `root` (`state` is its
-/// shown path). Takes the scope lock and keeps it in the plan.
-pub fn resolve(root: &Fd, state: &str, recipe: &Recipe, wants: &[Requirement]) -> Result<Plan> {
+/// shown path). When `inherit_system` is true, also includes inherited system
+/// repositories read-only after the user's own (issue #11). Takes the scope
+/// lock and keeps it in the plan.
+pub fn resolve(root: &Fd, state: &str, inherit_system: bool, recipe: &Recipe, wants: &[Requirement]) -> Result<Plan> {
     let lock = store::lock(root, true)?;
-    let repositories = Repos::open(root, state, POLICY, false)?;
+    let own = Repos::open(root, state, POLICY, false)?;
     let declared = recipe.build_dependencies.join(", ");
-    if repositories.list.entries.is_empty() {
+    let view = crate::repo_cli::view_with_inherit(own, inherit_system, fs::now()?)?;
+    if view.is_empty() {
         return Err(fail(format!(
             "this recipe declares build dependencies ({}), but this scope has no repository configured; add one with spam repo add",
             declared
         )));
     }
-    let loaded = Loaded::load(&repositories, fs::now()?);
     let chosen = {
+        let loaded = &view.loaded;
         let sources = loaded.sources();
         let found = repo_install::discover_build(&sources, wants, repos::ARCHITECTURE, &recipe.name)
-            .map_err(|stop| repo_install::stopped(stop, &loaded))?;
+            .map_err(|stop| repo_install::stopped(stop, loaded))?;
         // The package being built stands at index 0 as the resolver's root: its
         // runtime requirements are the build dependencies.
         let version = Version::parse(&recipe.version).map_err(|_| Error::Invalid("recipe version"))?;
@@ -201,7 +203,7 @@ pub fn resolve(root: &Fd, state: &str, recipe: &Recipe, wants: &[Requirement]) -
         }
         chosen
     };
-    Ok(Plan { _lock: lock, repositories, loaded, chosen })
+    Ok(Plan { _lock: lock, view, chosen })
 }
 
 impl Plan {
@@ -219,7 +221,7 @@ impl Plan {
         let wanted: Vec<(usize, &Target)> = self.chosen.iter().map(|c| (c.position, &c.target)).collect();
         // Refused-certificate warnings were written to standard error unless the
         // output is JSON (`downloads.warnings`); a build's answer does not list them.
-        let (archives, _) = repo_install::fetch_all(&self.repositories, &self.loaded.entries, &cache, &wanted, downloads, true)?;
+        let (archives, _) = repo_install::fetch_all(&self.view, &cache, &wanted, downloads, true)?;
         let mut records = Vec::with_capacity(archives.len());
         for ((archive, _), chosen) in archives.iter().zip(&self.chosen) {
             crate::install::installable(&archive.package, POLICY)?;

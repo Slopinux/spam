@@ -44,9 +44,12 @@ Health: doctor checks every profile, ~/.local/bin and the repositories and cache
 Environments: env shell NAME starts $SHELL (default /bin/slopsh) with profile NAME's
           programs first in PATH and SPAM_ENV=NAME; env shell NAME --dry-run shows it.
 Recipes: fetch-recipe NAME[@VERSION] [--output DIR] saves a verified .slrecipe without running it.
-Repositories (per scope, in the order added; the first that has a name wins):
+Repositories (per scope, in list order; the first that has a name wins; an ordinary
+          user scope also inherits the system scope's repositories read-only after its own):
           repo add NAME DIRECTORY|http://URL --root-sha256 HEX [--mirror http://URL ...],
           repo add NAME https://URL --root-sha256 HEX --ca FILE [--mirror https://URL ...],
+          repo enable NAME, repo disable NAME (official channels from /etc/spam/channels.toml,
+          in fixed catalog priority order),
           repo list, repo remove NAME, repo set-mirrors NAME [--mirror URL ...],
           repo set-ca NAME FILE (replaces an https:// repository's CA file),
           repo update [NAME] (also: update [NAME]), search TEXT; info NAME shows a
@@ -69,8 +72,8 @@ Each profile has STATE/profiles/NAME/current/tree/ and current/aliases/NAME@VERS
 --profile NAME selects one (default: default). --root DIR selects another state directory.
 --sysroot DIR (root only) selects the system scope of another system whose root is mounted at
 DIR, for example a new disk: its state is DIR/var/lib/spam and works once DIR is /. For install,
-import, list, verify, check, history, rollback, lock --dry-run, update and repo add, remove, list
-and update. A system that does not start is repaired with --sysroot DIR rollback.
+import, list, verify, check, history, rollback, lock --dry-run, update and repo add, remove,
+enable, disable, list and update. A system that does not start is repaired with --sysroot DIR rollback.
 bootstrap DIR REQUEST is another spelling of --sysroot DIR install REQUEST.
 Local candidates: --with FILE.slpkg (repeatable); --with-optional enables optional dependencies.
 Dependency commands: deps NAME[@VERSION], rdeps NAME[@VERSION], graph NAME[@VERSION], autoremove.
@@ -356,11 +359,11 @@ fn parse<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> core::result::Result<O
         "search" => Some(true),
         "repo" => match o.sub.as_deref() {
             Some("list") => Some(false),
-            Some("add" | "remove" | "set-mirrors" | "set-ca") => Some(true),
+            Some("add" | "remove" | "enable" | "disable" | "set-mirrors" | "set-ca") => Some(true),
             Some("update") => None,
             _ => {
                 return Err(
-                    "repo needs list, add NAME URL --root-sha256 HEX, remove NAME, set-mirrors NAME [--mirror URL ...], set-ca NAME FILE or update [NAME]"
+                    "repo needs list, add NAME URL --root-sha256 HEX, remove NAME, enable NAME, disable NAME, set-mirrors NAME [--mirror URL ...], set-ca NAME FILE or update [NAME]"
                         .to_string(),
                 )
             }
@@ -535,12 +538,12 @@ fn sysroot_arguments(o: &mut Options) -> core::result::Result<(), String> {
     }
     let accepted = match o.command.as_str() {
         "install" | "import" | "list" | "verify" | "check" | "update" | "history" | "transaction" | "rollback" => true,
-        "repo" => matches!(o.sub.as_deref(), Some("add" | "remove" | "list" | "update")),
+        "repo" => matches!(o.sub.as_deref(), Some("add" | "remove" | "enable" | "disable" | "list" | "update")),
         "lock" => o.dry,
         _ => false,
     };
     if !accepted {
-        return Err("--sysroot works with install, import, list, verify, check, history, rollback, lock --dry-run, update and repo add, remove, list or update".to_string());
+        return Err("--sysroot works with install, import, list, verify, check, history, rollback, lock --dry-run, update and repo add, remove, enable, disable, list or update".to_string());
     }
     o.system = true;
     o.sysroot = Some(path);
@@ -666,7 +669,7 @@ fn config_arguments(o: &Options) -> core::result::Result<(), String> {
 /// Commands that may download (D-132): they read the configuration files first.
 fn downloads(o: &Options) -> bool {
     match o.command.as_str() {
-        "repo" => matches!(o.sub.as_deref(), Some("add" | "update")),
+        "repo" => matches!(o.sub.as_deref(), Some("add" | "enable" | "update")),
         // upgrade and import fetch archives from the repositories as install NAME
         // does; build fetches its sources and its build dependencies (D-133, D-139).
         "update" | "upgrade" | "import" | "build" | "fetch-recipe" => true,
@@ -782,7 +785,7 @@ fn target(o: &Options) -> Result<Target> {
 /// certificates (D-115: a malformed file is refused with its line; a
 /// certificate sloptls cannot use is skipped and named in a warning; a file
 /// with no usable certificate is refused).
-fn read_ca(path: &str) -> Result<repo_cli::CaFile> {
+pub(crate) fn read_ca(path: &str) -> Result<repo_cli::CaFile> {
     let refused = |why: String| repos::error("ca", format!("the CA file {} cannot be used: {}", path, why));
     let bytes = read_input(path, repos::MAX_CA, "4 MiB", "CA").map_err(refused)?;
     let (anchors, skipped) = sloptls::TrustAnchors::from_pem(&bytes).map_err(|e| refused(repos::ca_error(&e)))?.into_parts();
@@ -1584,6 +1587,7 @@ fn build_command(o: &Options, hook: Hook, runner: Runner) -> Result<()> {
         seconds: o.time_limit.unwrap_or(build::DEFAULT_SECONDS),
         progress: if o.json { None } else { crate::progress::stderr_terminal() },
         warnings: !o.json,
+        inherit_system: target.inherits_system,
     };
     let named = o.source_install || (!argument.contains('/') && !matches!(argument, "." | ".."));
     let temporary = o.source_install && o.output.is_none();
@@ -1670,6 +1674,8 @@ fn repositories(o: &Options, target: &Target, hook: Hook) -> Result<()> {
             (repo_cli::add(target, argument.unwrap_or(""), &url, &mirrors, ca.as_ref(), &digest, hook)?, None)
         }
         ("repo", Some("remove")) => (repo_cli::remove(target, argument.unwrap_or(""), o.forget, hook)?, None),
+        ("repo", Some("enable")) => (repo_cli::enable(target, argument.unwrap_or(""), hook)?, None),
+        ("repo", Some("disable")) => (repo_cli::disable(target, argument.unwrap_or(""), hook)?, None),
         ("repo", Some("set-mirrors")) => (repo_cli::set_mirrors(target, argument.unwrap_or(""), &o.mirrors, hook)?, None),
         ("repo", Some("set-ca")) => {
             let ca = read_ca(o.extra.as_deref().unwrap_or(""))?;

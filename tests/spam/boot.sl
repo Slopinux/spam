@@ -40,7 +40,7 @@ if spam install nothing 2>/tmp/said; then
 fi
 contains "spam install nothing" "$(cat /tmp/said)" "no package matches nothing: "
 
-# An ordinary user has repositories of their own, and hears that the system has one (#11).
+# An ordinary user inherits the system scope's repositories read-only (#11).
 echo 'tester:x:1000:1000::/tmp/tester:/bin/slopsh' >>/etc/passwd
 echo 'tester:x:1000:' >>/etc/group
 mkdir /tmp/tester
@@ -60,6 +60,7 @@ id -u
 spam repo list
 spam search text
 spam update
+spam update test || echo "update-test $?"
 spam --system repo list
 HOME=/ spam list || echo "status $?"
 echo end
@@ -67,12 +68,15 @@ END
 slopctl reload
 slopctl start tester
 said=$(cat /tmp/tester/said)
-hint="no repositories configured for your own packages; the system has test: spam --system search TEXT"
+sys_row=$(spam repo list)
+hint="no repositories configured for your own packages; inherited system repositories (test) are read-only and updated by root"
 [ "$said" = "1000
-$hint (add one with spam repo add NAME DIRECTORY --root-sha256 HEX)
+$sys_row (from system)
+no package matches text
 $hint
-$hint
-$(spam repo list)
+spam: repository test is inherited from the system scope and cannot be updated by an ordinary user (run this command as root)
+update-test 1
+$sys_row
 spam: HOME names no home directory, so there is no place for your own packages; use --system for those of the system, or --root DIR
 status 1
 end" ] || fail "an ordinary user sees: $said"
