@@ -319,17 +319,50 @@ impl Catalog {
         self.channels.iter().position(|c| c.name == name)
     }
 
-    /// Where to insert catalog channel `name` into `entries` so that all
-    /// enabled catalog channels remain in fixed catalog priority order
-    /// regardless of enable order, while preserving custom repositories' order.
-    pub fn insert_index(&self, entries: &[Entry], name: &str) -> usize {
-        let Some(my_rank) = self.rank(name) else {
+    /// Priority rank (0 = highest) of an entry if it matches a catalog
+    /// channel's trust identity (`name` and `root_sha256`). Unrelated custom
+    /// entries that reuse a channel name with a different root fingerprint
+    /// return `None` and are never promoted or reordered.
+    pub fn entry_rank(&self, entry: &Entry) -> Option<usize> {
+        self.channels
+            .iter()
+            .position(|c| c.name == entry.name && c.root_sha256 == entry.root_sha256)
+    }
+
+    /// Where to insert `entry` into `entries`: if `entry` matches a catalog
+    /// channel's trust identity (`name` and `root_sha256`), before the first
+    /// existing matching official channel of lower priority; otherwise at the
+    /// end.
+    pub fn insert_index(&self, entries: &[Entry], entry: &Entry) -> usize {
+        let Some(my_rank) = self.entry_rank(entry) else {
             return entries.len();
         };
         entries
             .iter()
-            .position(|e| self.rank(&e.name).is_some_and(|r| r > my_rank))
+            .position(|e| self.entry_rank(e).is_some_and(|r| r > my_rank))
             .unwrap_or(entries.len())
+    }
+
+    /// Normalize the order of all entries matching a catalog channel's trust
+    /// identity (`name` and `root_sha256`) into fixed catalog priority order
+    /// in-place, leaving every non-matching custom entry at its exact slot so
+    /// custom relative order and positions are preserved.
+    pub fn normalize(&self, entries: &mut [Entry]) {
+        let mut slots: Vec<usize> = Vec::new();
+        let mut ranked: Vec<(usize, Entry)> = Vec::new();
+        for (i, e) in entries.iter().enumerate() {
+            if let Some(rank) = self.entry_rank(e) {
+                slots.push(i);
+                ranked.push((rank, e.clone()));
+            }
+        }
+        if slots.len() <= 1 {
+            return;
+        }
+        ranked.sort_by_key(|(rank, _)| *rank);
+        for (slot, (_, entry)) in slots.into_iter().zip(ranked) {
+            entries[slot] = entry;
+        }
     }
 
     /// Resolve a channel's CA file path for `target`: under `--sysroot DIR`,
@@ -365,6 +398,12 @@ impl Catalog {
                 return Ok(Some(cat));
             }
         }
+        Self::load_system()
+    }
+
+    /// Load the running system's channel catalog (`/etc/spam/channels.toml`, or
+    /// the test override in `spam-fault`).
+    pub fn load_system() -> Result<Option<Catalog>> {
         let (path, owner) = system_file();
         read_catalog(&path, owner)
     }

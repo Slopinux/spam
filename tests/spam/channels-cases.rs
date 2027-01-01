@@ -19,18 +19,29 @@ const H2: &str = "22222222222222222222222222222222222222222222222222222222222222
 const H3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 const H4: &str = "4444444444444444444444444444444444444444444444444444444444444444";
 
-fn entry(name: &str) -> Entry {
+fn entry_with(name: &str, root_sha256: [u8; 32]) -> Entry {
     Entry {
         name: name.to_string(),
         url: format!("/srv/{}", name),
         mirrors: Vec::new(),
         ca: None,
-        root_sha256: [1; 32],
+        root_sha256,
         state: format!("s-{}", "0".repeat(32)),
         state_sha256: [2; 32],
         checked: 100,
         result: repo_config::OK.to_string(),
     }
+}
+
+fn entry(name: &str) -> Entry {
+    let byte = match name {
+        "core" => 0x11,
+        "extra" => 0x22,
+        "community" => 0x33,
+        "dev" => 0x44,
+        _ => 0xaa,
+    };
+    entry_with(name, [byte; 32])
 }
 
 pub(super) fn run(c: &mut Checks) {
@@ -77,12 +88,14 @@ warning = "dev is unstable"
     c.check(dev.url == "/srv/dev" && dev.description.is_empty() && dev.warning.as_deref() == Some("dev is unstable"), "channels: local dev fields");
     c.check(cat.find("missing").is_none(), "channels: missing channel is None");
 
-    // Fixed priority order insertion (core -> extra -> community -> dev).
+    // Fixed priority order insertion + normalization (core -> extra -> community -> dev).
     let insert_seq = |seq: &[&str]| -> Vec<String> {
         let mut list: Vec<Entry> = Vec::new();
         for &name in seq {
-            let at = cat.insert_index(&list, name);
-            list.insert(at, entry(name));
+            let e = entry(name);
+            let at = cat.insert_index(&list, &e);
+            list.insert(at, e);
+            cat.normalize(&mut list);
         }
         list.into_iter().map(|e| e.name).collect()
     };
@@ -107,6 +120,36 @@ warning = "dev is unstable"
         insert_seq(&["custom-a", "core"]) == vec!["custom-a", "core"],
         "channels: custom repo before first catalog channel stays first",
     );
+    // Pre-existing out-of-order official list + custom repos + trust-identity check.
+    let mut pre = vec![entry("custom-a"), entry("dev"), entry("custom-b"), entry("core")];
+    cat.normalize(&mut pre);
+    let pre_names: Vec<&str> = pre.iter().map(|e| e.name.as_str()).collect();
+    c.check(
+        pre_names == vec!["custom-a", "core", "custom-b", "dev"],
+        "channels: normalize fixes out-of-order official entries while keeping custom slots",
+    );
+    // Inserting extra into pre-existing [dev, core] yields [core, extra, dev].
+    let mut legacy = vec![entry("dev"), entry("core")];
+    let ex = entry("extra");
+    let at = cat.insert_index(&legacy, &ex);
+    legacy.insert(at, ex);
+    cat.normalize(&mut legacy);
+    let legacy_names: Vec<&str> = legacy.iter().map(|e| e.name.as_str()).collect();
+    c.check(
+        legacy_names == vec!["core", "extra", "dev"],
+        "channels: enable extra on pre-existing [dev, core] yields [core, extra, dev]",
+    );
+    // Unrelated custom repo reusing name "core" with a different root_sha256 is NOT promoted.
+    let fake_core = entry_with("core", [0x99; 32]);
+    c.check(cat.entry_rank(&fake_core).is_none(), "channels: mismatched root_sha256 is not an official channel");
+    let mut mixed = vec![entry("dev"), fake_core.clone()];
+    cat.normalize(&mut mixed);
+    c.check(
+        mixed[0].name == "dev" && mixed[1].name == "core" && mixed[1].root_sha256 == [0x99; 32],
+        "channels: custom repo named core with different root_sha256 is not promoted",
+    );
+    let at_fake = cat.insert_index(&[entry("dev")], &fake_core);
+    c.check(at_fake == 1, "channels: custom repo named core appends after dev");
 
     // Rejections on malformed/hostile channel catalogs.
     let bad: &[(&str, &str)] = &[
@@ -175,4 +218,18 @@ warning = "dev is unstable"
     );
     let empty_view = View::new(Repos::none("/u", Policy::Private), None, 1000);
     c.check(empty_view.is_empty(), "view: empty when both empty");
+
+    // View::new_with_catalog normalizes within own and within system separately,
+    // keeping all own repos before inherited system repos.
+    let mut own_ooo = Repos::none("/home/u/.local/share/spam", Policy::Private);
+    own_ooo.list.entries = vec![entry("dev"), entry("extra")];
+    let mut sys_ooo = Repos::none("/var/lib/spam", Policy::Shared);
+    sys_ooo.list.entries = vec![entry("community"), entry("core")];
+    let view_norm = View::new_with_catalog(own_ooo, Some(sys_ooo), Some(&cat), 1000);
+    let norm_names: Vec<&str> = view_norm.loaded.entries.iter().map(|e| e.name.as_str()).collect();
+    c.check(
+        norm_names == vec!["extra", "dev", "core", "community"],
+        "view: own normalized first, then system normalized",
+    );
+    c.check(view_norm.inherited == vec![false, false, true, true], "view: inherited flags after normalize");
 }

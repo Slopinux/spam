@@ -114,7 +114,8 @@ pub fn resolve(root: &Fd, state: &str, inherit_system: bool, recipe: &Recipe, wa
     let lock = store::lock(root, true)?;
     let own = Repos::open(root, state, POLICY, false)?;
     let declared = recipe.build_dependencies.join(", ");
-    let view = crate::repo_cli::view_with_inherit(own, inherit_system, fs::now()?)?;
+    let catalog = if inherit_system { crate::channels::Catalog::load_system()? } else { None };
+    let view = crate::repo_cli::view_with_catalog(own, inherit_system, catalog.as_ref(), fs::now()?)?;
     if view.is_empty() {
         return Err(fail(format!(
             "this recipe declares build dependencies ({}), but this scope has no repository configured; add one with spam repo add",

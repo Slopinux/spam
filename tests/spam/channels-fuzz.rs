@@ -75,25 +75,31 @@ pub(super) fn run(rng: &mut Rng, count: u64, accepted: &mut usize) -> Result<(),
             // Inserting all catalog channels in reverse order must restore catalog order.
             let mut entries: Vec<Entry> = Vec::new();
             for ch in cat.channels.iter().rev() {
-                let at = cat.insert_index(&entries, &ch.name);
-                entries.insert(
-                    at,
-                    Entry {
-                        name: ch.name.clone(),
-                        url: ch.url.clone(),
-                        mirrors: ch.mirrors.clone(),
-                        ca: None,
-                        root_sha256: ch.root_sha256,
-                        state: format!("s-{}", "0".repeat(32)),
-                        state_sha256: [0; 32],
-                        checked: 0,
-                        result: repo_config::OK.into(),
-                    },
-                );
+                let entry = Entry {
+                    name: ch.name.clone(),
+                    url: ch.url.clone(),
+                    mirrors: ch.mirrors.clone(),
+                    ca: None,
+                    root_sha256: ch.root_sha256,
+                    state: format!("s-{}", "0".repeat(32)),
+                    state_sha256: [0; 32],
+                    checked: 0,
+                    result: repo_config::OK.into(),
+                };
+                let at = cat.insert_index(&entries, &entry);
+                entries.insert(at, entry);
+                cat.normalize(&mut entries);
             }
             let got: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
             if got != cat.names() {
                 return Err(format!("channels insert_index broke order: {:?} vs {:?}", got, cat.names()));
+            }
+            // Reversing the list and calling normalize must also restore exact catalog order.
+            entries.reverse();
+            cat.normalize(&mut entries);
+            let got2: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+            if got2 != cat.names() {
+                return Err(format!("channels normalize broke order: {:?} vs {:?}", got2, cat.names()));
             }
         }
     }

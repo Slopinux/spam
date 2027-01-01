@@ -4,7 +4,7 @@ Shared rules, deadlines and quality gates: [TESTING.md](https://github.com/Slopi
 STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://github.com/Slopinux/slopinux/blob/main/docs/STATUS-ARCHIVE.md).
 
 - `make spam-channels-run` (part of `make check`, spam-010 & spam-011) — host
-  integration tests (`scripts/tests/spam-channels-test.py`, 61 commands) using
+  integration tests (`scripts/tests/spam-channels-test.py`, 91 commands) using
   `spam-fault` with `SPAM_TEST_CHANNELS` and `SPAM_TEST_SYSTEM_STATE` (never
   reading or writing `/etc` or `/var`), plus real `spam --root`: covers
   `repo enable`/`disable` from `channels.toml`, fixed priority ordering

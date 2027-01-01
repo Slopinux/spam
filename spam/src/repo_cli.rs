@@ -97,12 +97,13 @@ fn open_system() -> Result<Option<Repos>> {
 /// list is read again, up to three times, before such a state is reported as
 /// damaged.
 pub(crate) fn snapshot(target: &Target, now: u64) -> Result<View> {
+    let catalog = Catalog::load(target)?;
     let mut tries = 0;
     loop {
         tries += 1;
         let own = reader(target)?;
         let system = if target.inherits_system { open_system()? } else { None };
-        let view = View::new(own, system, now);
+        let view = View::new_with_catalog(own, system, catalog.as_ref(), now);
         if tries >= 3 || !view.has_missing() {
             return Ok(view);
         }
@@ -113,19 +114,25 @@ pub(crate) fn snapshot(target: &Target, now: u64) -> Result<View> {
 /// lock (e.g. `install`, `upgrade`, `import`, `build_deps`). Retries up to
 /// three times if a concurrent root update retired an inherited system state.
 pub(crate) fn view_with_own(target: &Target, own: Repos, now: u64) -> Result<View> {
-    view_with_inherit(own, target.inherits_system, now)
+    let catalog = Catalog::load(target)?;
+    view_with_catalog(own, target.inherits_system, catalog.as_ref(), now)
 }
 
-/// `view_with_own` taking `inherit_system` explicitly (used by `build_deps`).
-pub(crate) fn view_with_inherit(mut own: Repos, inherit_system: bool, now: u64) -> Result<View> {
+/// `view_with_own` taking `inherit_system` and `catalog` explicitly (used by `build_deps`).
+pub(crate) fn view_with_catalog(
+    mut own: Repos,
+    inherit_system: bool,
+    catalog: Option<&Catalog>,
+    now: u64,
+) -> Result<View> {
     if !inherit_system {
-        return Ok(View::new(own, None, now));
+        return Ok(View::new_with_catalog(own, None, catalog, now));
     }
     let mut tries = 0;
     loop {
         tries += 1;
         let system = open_system()?;
-        let view = View::new(own, system, now);
+        let view = View::new_with_catalog(own, system, catalog, now);
         let sys_missing = view
             .loaded
             .states
@@ -524,7 +531,8 @@ pub fn add(
     root_sha256: &[u8; 32],
     hook: Hook,
 ) -> Result<Answer> {
-    add_inner(target, name, url, mirrors, ca, root_sha256, None, None, hook)
+    let catalog = Catalog::load(target)?;
+    add_inner(target, name, url, mirrors, ca, root_sha256, catalog.as_ref(), false, None, hook)
 }
 
 /// `spam repo enable NAME` (issue #28): enable a channel from the channel
@@ -575,6 +583,7 @@ pub fn enable(target: &Target, name: &str, hook: Hook) -> Result<Answer> {
         ca_file.as_ref(),
         &ch.root_sha256,
         Some(&catalog),
+        true,
         ch.warning.as_deref(),
         hook,
     )
@@ -633,6 +642,7 @@ fn add_inner(
     ca: Option<&CaFile>,
     root_sha256: &[u8; 32],
     catalog: Option<&Catalog>,
+    from_enable: bool,
     channel_warning: Option<&str>,
     hook: Hook,
 ) -> Result<Answer> {
@@ -642,7 +652,7 @@ fn add_inner(
         ));
     }
     let already = || {
-        if catalog.is_some() {
+        if from_enable {
             repos::error("exists", format!("channel {} is already enabled", name))
         } else {
             exists(name)
@@ -785,12 +795,17 @@ fn add_inner(
     };
     // The list must fit its bound (64 KiB) with this repository's URLs; checked
     // before the state is written, so a refusal leaves nothing behind.
+    // Matching official catalog entries (name + root_sha256) are normalized to
+    // fixed catalog priority order while preserving custom relative order.
     let list = |entry: &Entry| {
         let mut next = repos.list.clone();
         let pos = catalog
-            .map(|cat| cat.insert_index(&next.entries, name))
+            .map(|cat| cat.insert_index(&next.entries, entry))
             .unwrap_or(next.entries.len());
         next.entries.insert(pos, entry.clone());
+        if let Some(cat) = catalog {
+            cat.normalize(&mut next.entries);
+        }
         if let Some(i) = at {
             next.retained.remove(i);
         }
@@ -821,7 +836,7 @@ fn add_inner(
     }
     lines.push(crate::display::line(&format!(
         "{}{}: {}",
-        if catalog.is_some() { "channel enabled" } else { "repository added" },
+        if from_enable { "channel enabled" } else { "repository added" },
         if resumed { " (resumed from its retained trusted state; its rollback protection is kept)" } else { "" },
         human
     )));
@@ -835,7 +850,7 @@ fn add_inner(
         ("tls_warnings", Json::Array(refused.iter().map(|s| text(s)).collect())),
         ("scope", text(target.kind.text())),
     ];
-    if catalog.is_some() {
+    if from_enable {
         fields.push(("channel_warning", channel_warning.map_or(Json::Null, text)));
     }
     Ok((database::object(&fields), lines.join("\n")))

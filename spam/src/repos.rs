@@ -788,21 +788,42 @@ impl View {
     /// repositories come first; any system repository whose name is already
     /// configured in `own` is shadowed by `own`.
     pub fn new(own: Repos, system: Option<Repos>, now: u64) -> View {
+        Self::new_with_catalog(own, system, None, now)
+    }
+
+    /// Like [`View::new`], also normalizing matching official catalog entries
+    /// within `own` and within `system` independently when `catalog` is `Some`
+    /// (preserving custom relative order and keeping all `own` entries ahead of
+    /// inherited `system` entries; spam-011).
+    pub fn new_with_catalog(
+        own: Repos,
+        system: Option<Repos>,
+        catalog: Option<&crate::channels::Catalog>,
+        now: u64,
+    ) -> View {
+        let mut own_entries = own.list.entries.clone();
+        if let Some(cat) = catalog {
+            cat.normalize(&mut own_entries);
+        }
         let mut entries = Vec::new();
         let mut states = Vec::new();
         let mut inherited = Vec::new();
-        for entry in &own.list.entries {
-            entries.push(entry.clone());
-            states.push(own.load_state(entry));
+        for entry in own_entries {
+            states.push(own.load_state(&entry));
+            entries.push(entry);
             inherited.push(false);
         }
         if let Some(sys) = &system {
-            for entry in &sys.list.entries {
+            let mut sys_entries = sys.list.entries.clone();
+            if let Some(cat) = catalog {
+                cat.normalize(&mut sys_entries);
+            }
+            for entry in sys_entries {
                 if own.list.find(&entry.name).is_some() {
                     continue;
                 }
-                entries.push(entry.clone());
-                states.push(sys.load_state(entry));
+                states.push(sys.load_state(&entry));
+                entries.push(entry);
                 inherited.push(true);
             }
         }

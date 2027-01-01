@@ -2035,9 +2035,12 @@ channel with `url`, `root_sha256`, `ca` (required iff `https://`), and optional
 `mirrors`, `description`, and `warning`.
 
 - `spam repo enable NAME` enables a catalog channel, verifying its root digest
-  and CA file, inserting it at its fixed catalog priority position
-  (`core -> extra -> community -> dev`) regardless of enable order, and printing
-  any channel `warning` (`community`, `dev`).
+  and CA file, normalizing matching official entries (`name` + `root_sha256`)
+  into fixed catalog priority order (`core -> extra -> community -> dev`)
+  regardless of enable order or prior `repo add` order (preserving custom
+  repositories' relative order), and printing any channel `warning`
+  (`community`, `dev`). Reads and `repo add` likewise normalize matching
+  official entries within each scope.
 - `spam repo disable NAME` disables a catalog channel in the current scope while
   retaining its trusted metadata state for rollback protection on re-enable.
 - `spam repo list` lists disabled catalog channels after active and inherited

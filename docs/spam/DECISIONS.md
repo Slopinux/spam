@@ -6801,10 +6801,13 @@ raised, its exit status and its class are unchanged. Host case
   supported with `--sysroot DIR` too).
 - **Fixed priority order:** `channels.toml` defines `order = ["core", "extra", "community", "dev"]` and
   one `[NAME]` table per channel (`url`, `root_sha256`, `ca` iff `https://`, optional `mirrors`,
-  `description`, `warning`). `repo enable` inserts the channel into `list.json` (unchanged format 2)
-  before the first existing catalog channel of lower priority, so catalog channels always stay in
-  `core -> extra -> community -> dev` order regardless of enable order while custom repositories keep
-  their relative order.
+  `description`, `warning`). Matching official entries are identified by catalog trust identity (`name`
+  and `root_sha256`), so unrelated custom repositories that reuse a channel name with a different root
+  fingerprint are never promoted or reordered. Within each scope, both writes (`repo enable` and
+  `repo add`) and reads (`repos::View`) normalize matching official entries into fixed
+  `core -> extra -> community -> dev` order while keeping every custom entry at its slot and preserving
+  custom relative order — including pre-existing out-of-order lists and official channels restored via
+  `repo add` (e.g. `add-core` recovery). `list.json` stays format 2.
 - **Warnings and rollback protection:** `repo enable` prints any `warning` defined for the channel (e.g.
   `community` and `dev`) and returns it in JSON as `channel_warning`. `repo disable` removes the channel
   from the scope's active list while retaining its trusted metadata state (just like `repo remove`), so

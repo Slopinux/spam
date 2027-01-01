@@ -392,10 +392,107 @@ def test_user_inherits_system_repos():
     assert value(["--user", "doctor"], env=env)["ok"]
 
 
+def test_mixed_add_enable_and_legacy_normalization():
+    """Review regressions (spam#30):
+    1. Pre-existing out-of-order official entries ([dev, core] added before channels.toml)
+       must normalize on read AND when enabling extra -> [core, extra, dev], installing core 1.0.0.
+    2. Recovery flow: add core -> remove core (retained) -> enable dev -> add core (same pin)
+       must resume retained trust, normalize to [core, dev], and install core 1.0.0.
+    3. Trust identity: a custom repo named 'core' with a DIFFERENT root_sha256 must NOT be
+       promoted above official 'dev', and custom repos must preserve relative order.
+    """
+    empty_sys = scratch / "sys-empty"
+    no_cat = scratch / "missing-channels.toml"
+
+    # --- Sequence 1: pre-existing [dev, core] without channels.toml, then enable extra ---
+    home1 = scratch / "home-legacy"
+    home1.mkdir(mode=0o700)
+    env_no_cat = make_env(home1, empty_sys, channels=no_cat)
+    env_cat = make_env(home1, empty_sys, channels=catalog_path)
+    value(["--user", "repo", "add", "dev", str(repos_dir / "dev"), "--root-sha256", d_dev], env=env_no_cat)
+    value(["--user", "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core], env=env_no_cat)
+    # Without channels.toml, manual order [dev, core] is kept.
+    assert [r["name"] for r in value(["--user", "repo", "list"], env=env_no_cat)] == ["dev", "core"]
+    # Once channels.toml is present, reads normalize [dev, core] -> [core, dev] immediately.
+    listed = value(["--user", "repo", "list"], env=env_cat)
+    assert [r["name"] for r in listed if r["status"] == "ok"] == ["core", "dev"], listed
+    assert value(["--user", "info", "shared"], env=env_cat)["repository"] == "core"
+    # Enabling extra produces [core, extra, dev] on disk and installs core 1.0.0 (NOT extra 2.0.0).
+    value(["--user", "repo", "enable", "extra"], env=env_cat)
+    listed = value(["--user", "repo", "list"], env=env_cat)
+    assert [r["name"] for r in listed if r["status"] == "ok"] == ["core", "extra", "dev"], listed
+    value(["--user", "install", "shared"], env=env_cat)
+    info = value(["--user", "info", "shared"], env=env_cat)
+    assert info["installed"] and info["version"] == "1.0.0" and info["repository"] == "core", info
+
+    # --- Sequence 2: add core -> remove core (retained) -> enable dev -> add core (same pin) ---
+    home2 = scratch / "home-recover"
+    home2.mkdir(mode=0o700)
+    env2 = make_env(home2, empty_sys, channels=catalog_path)
+    value(["--user", "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core], env=env2)
+    rem = value(["--user", "repo", "remove", "core"], env=env2)
+    assert rem["retained"], rem
+    value(["--user", "repo", "enable", "dev"], env=env2)
+    restored = value(["--user", "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core], env=env2)
+    assert restored["ok"] and restored["resumed"], restored
+    listed2 = value(["--user", "repo", "list"], env=env2)
+    assert [r["name"] for r in listed2 if r["status"] == "ok"] == ["core", "dev"], listed2
+    value(["--user", "install", "shared"], env=env2)
+    info2 = value(["--user", "info", "shared"], env=env2)
+    assert info2["installed"] and info2["version"] == "1.0.0" and info2["repository"] == "core", info2
+
+    # --- Sequence 3: custom repo reusing name 'core' with different root_sha256 + custom order ---
+    pkg_fake_core = suite.archive("shared", "8.0.0")
+    # Distinct root signers so its root_sha256 differs from official `core`.
+    d_fake_core = suite.publish(
+        repos_dir / "fake-core", "core", roots=[suite.root(signers=(1, 2))], version=1,
+        packages=[(pkg_fake_core, "p/shared-8.0.0.slpkg")],
+    )["1"]
+    assert d_fake_core != d_core
+    home3 = scratch / "home-custom-trust"
+    home3.mkdir(mode=0o700)
+    env3 = make_env(home3, empty_sys, channels=catalog_path)
+    value(["--user", "repo", "enable", "dev"], env=env3)
+    value(["--user", "repo", "add", "core", str(repos_dir / "fake-core"), "--root-sha256", d_fake_core], env=env3)
+    listed3 = value(["--user", "repo", "list"], env=env3)
+    assert [r["name"] for r in listed3 if r["status"] == "ok"] == ["dev", "core"], listed3
+    # Official dev (4.0.0) MUST win over custom fake-core (8.0.0); fake-core was NOT promoted.
+    value(["--user", "install", "shared"], env=env3)
+    info3 = value(["--user", "info", "shared"], env=env3)
+    assert info3["installed"] and info3["version"] == "4.0.0" and info3["repository"] == "dev", info3
+
+    # Custom repos keep their relative order around normalized official entries.
+    pkg_custom2 = suite.archive("customtwo", "1.0.0")
+    d_custom2 = suite.publish(
+        repos_dir / "custom2", "custom2", roots=[suite.root()], version=1,
+        packages=[(pkg_custom2, "p/customtwo-1.0.0.slpkg")],
+    )["1"]
+    home4 = scratch / "home-custom-order"
+    home4.mkdir(mode=0o700)
+    env4_nocat = make_env(home4, empty_sys, channels=no_cat)
+    env4_cat = make_env(home4, empty_sys, channels=catalog_path)
+    value(["--user", "repo", "add", "custom", str(repos_dir / "custom"), "--root-sha256", d_custom], env=env4_nocat)
+    value(["--user", "repo", "add", "dev", str(repos_dir / "dev"), "--root-sha256", d_dev], env=env4_nocat)
+    value(["--user", "repo", "add", "custom2", str(repos_dir / "custom2"), "--root-sha256", d_custom2], env=env4_nocat)
+    value(["--user", "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core], env=env4_nocat)
+    value(["--user", "repo", "enable", "extra"], env=env4_cat)
+    listed4 = value(["--user", "repo", "list"], env=env4_cat)
+    assert [r["name"] for r in listed4 if r["status"] == "ok"] == [
+        "custom", "core", "extra", "custom2", "dev"
+    ], listed4
+
+    # Explicit --root isolation: never normalizes or reads channels.toml.
+    iso = scratch / "isolated-order"
+    value(["--root", str(iso), "repo", "add", "dev", str(repos_dir / "dev"), "--root-sha256", d_dev], env=env_cat, executable=cli)
+    value(["--root", str(iso), "repo", "add", "core", str(repos_dir / "core"), "--root-sha256", d_core], env=env_cat, executable=cli)
+    assert [r["name"] for r in value(["--root", str(iso), "repo", "list"], env=env_cat, executable=cli)] == ["dev", "core"]
+
+
 def main():
     test_channels_priority_and_lifecycle()
     test_channels_security()
     test_user_inherits_system_repos()
+    test_mixed_add_enable_and_legacy_normalization()
     print(f"spam-channels: PASS ({checks} commands)")
 
 
