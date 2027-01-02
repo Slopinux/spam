@@ -393,6 +393,9 @@ impl Catalog {
             return Ok(None);
         }
         if let Some(sysroot) = &target.sysroot {
+            // Validate --sysroot before touching `<sysroot>/etc/spam/channels.toml`
+            // so a non-directory, missing, or unsafe sysroot reports code `sysroot`.
+            crate::sysroot::open_state(sysroot, false)?;
             let under = format!("{}{}", sysroot, SYSTEM_FILE);
             if let Some(cat) = read_catalog(&under, 0)? {
                 return Ok(Some(cat));

@@ -151,8 +151,8 @@ Only verified facts, current state only: replace outdated text, do not add a log
 Stage 8 items #1 to #13 and the recipe work (#426 to #439) are merged. Start with
 [HANDOFF.md](HANDOFF.md) and [README.md](README.md).
 
-1. The release 0.3.0 with user-scope read-only system repository inheritance (#11, spam-010) and official channel catalog `spam repo enable`/`disable` (#28, spam-011), made with SDK 5 ([D-288](https://github.com/Slopinux/slopinux/blob/main/docs/DECISIONS.md)). An owner sets the tag,
-   signs the package and publishes it in `dev` and `core`, which have 0.2.2.
+1. The release 0.3.1 fixing `--sysroot` validation order before reading `/etc/spam/channels.toml`, made with SDK 5 ([D-288](https://github.com/Slopinux/slopinux/blob/main/docs/DECISIONS.md)). An owner sets the tag,
+   signs the package and publishes it in `dev` and `core`, which have 0.3.0.
 2. Questions recorded as waiting for the owners. Check the decision first, since some may
    have been answered there: D-093 (confirm the relayed answers), D-114 round 4 (a)–(j),
    D-116 (removing a given-up release's versioned files), D-118 (170, 171, 175, 192),

@@ -588,6 +588,7 @@ def refusals(w):
     before = snapshot(live)
     for path, why in cases:
         for command in (["install", "extra"], ["install", shown(w.extra), "--key", shown(w.key)], ["list"], ["check"],
+                        ["repo", "list"], ["repo", "enable", "core"], ["repo", "disable", "core"],
                         ["repo", "add", "core", shown(w.repo), "--root-sha256", w.digest], ["install", "extra", "--dry-run"]):
             e = error("--sysroot", path, *command)
             assert e["code"] == "sysroot" and why in e["message"], (path, command, e)
